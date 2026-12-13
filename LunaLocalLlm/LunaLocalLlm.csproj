@@ -1,0 +1,42 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>Assets\BrainBoxIcon.ico</ApplicationIcon>
+    <CoreBuild Condition="'$(CoreBuild)' == ''">false</CoreBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="Tests\**\*.cs" />
+    <None Remove="Tests\**\*" />
+    <Compile Remove="Experiments\**\*.cs" />
+    <EmbeddedResource Remove="Experiments\**\*" />
+    <None Remove="Experiments\**\*" />
+    <Compile Remove="_temp_hybrid_build\**\*.cs" />
+    <EmbeddedResource Remove="_temp_hybrid_build\**\*" />
+    <None Remove="_temp_hybrid_build\**\*" />
+    <Resource Include="Assets\Fonts\Inter-Regular.ttf" />
+    <Resource Include="Assets\Fonts\Inter-SemiBold.ttf" />
+    <Resource Include="Assets\Fonts\Inter-Bold.ttf" />
+    <Content Include="Assets\Fonts\Inter-LICENSE.txt"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Resource Include="Assets\Fonts\SourceSans3-Regular.ttf" />
+    <Resource Include="Assets\Fonts\SourceSans3-SemiBold.ttf" />
+    <Content Include="Assets\Fonts\SourceSans3-LICENSE.txt"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="Assets\BrainBoxIcon.ico"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="Assets\BrainBoxIcon.png"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="TtsRuntime\**" Condition="'$(CoreBuild)' != 'true'"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="WhisperRuntime\**" Condition="'$(CoreBuild)' != 'true'"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <PackageReference Include="Emoji.Wpf" Version="0.3.4" />
+    <PackageReference Include="NAudio" Version="2.2.1" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(CoreBuild)' == 'true'">
+    <DefineConstants>$(DefineConstants);BRAINBOX_CORE</DefineConstants>
+  </PropertyGroup>
+
+</Project>

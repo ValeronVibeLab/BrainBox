@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\AppText.cs" Link="AppText.cs" />
+    <Compile Include="..\ModelStatistics.cs" Link="ModelStatistics.cs" />
+    <Compile Include="..\VoiceActivityDetector.cs" Link="VoiceActivityDetector.cs" />
+    <Compile Include="..\LaboratoryTaskGuard.cs" Link="LaboratoryTaskGuard.cs" />
+    <Compile Include="..\LaboratoryActionMonitor.cs" Link="LaboratoryActionMonitor.cs" />
+    <Compile Include="..\LaboratoryToolRecovery.cs" Link="LaboratoryToolRecovery.cs" />
+    <Compile Include="..\ToolArgumentDiagnostics.cs" Link="ToolArgumentDiagnostics.cs" />
+    <Compile Include="..\LaboratoryGenerationBudget.cs" Link="LaboratoryGenerationBudget.cs" />
+    <Compile Include="..\LaboratorySupplementQueue.cs" Link="LaboratorySupplementQueue.cs" />
+    <Compile Include="..\InstructionComposer.cs" Link="InstructionComposer.cs" />
+  </ItemGroup>
+</Project>

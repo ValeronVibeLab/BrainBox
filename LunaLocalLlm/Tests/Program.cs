@@ -5,6 +5,11 @@ static void Check(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+var shortPathProbe = AppContext.BaseDirectory;
+var shortenedProbe = WindowsShortPath.PreferShortPath(shortPathProbe);
+Check(shortenedProbe.Length <= shortPathProbe.Length, "Windows short-path resolution must never lengthen a path.");
+Check(Directory.Exists(shortenedProbe), "Resolved Windows short path must still identify the existing test directory.");
+
 var noData = ChatStatisticsFormatter.Format([]);
 Check(noData is null, "Empty statistics must not produce a section.");
 

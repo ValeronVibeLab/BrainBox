@@ -50,9 +50,13 @@ public sealed class TtsService : IAsyncDisposable
             var root=Path.Combine(runtimeDirectory,"VoiceRuntime");
             var python=Path.Combine(root,"runtime","python.exe");var server=Path.Combine(root,"server.py");var model=Path.Combine(root,"models","lira-v4-70000.onnx");
             if(!File.Exists(python)||!File.Exists(server)||!File.Exists(model)||!File.Exists(model+".json"))throw new FileNotFoundException(AppText.Pick("Комплект озвучки Лиры не найден. Текстовый чат остаётся доступен.","Lira voice runtime is missing. Text chat remains available."));
+            var launchRoot=WindowsShortPath.PreferShortPath(root);
+            if(Path.Combine(launchRoot,"runtime","Lib","site-packages","onnxruntime","capi","onnxruntime_pybind11_state.pyd").Length>=240)
+                throw new InvalidOperationException(AppText.Pick("Путь к распакованной BrainBox слишком длинный для запуска голосового модуля Windows. Переместите папку программы ближе к корню диска, например C:\\BrainBox.","The extracted BrainBox folder path is too long for the Windows voice runtime. Move the program closer to the drive root, for example C:\\BrainBox."));
+            python=Path.Combine(launchRoot,"runtime","python.exe");server=Path.Combine(launchRoot,"server.py");model=Path.Combine(launchRoot,"models","lira-v4-70000.onnx");
             process?.Dispose();endpoint=null;
             var session=Guid.NewGuid().ToString("N");
-            var start=new ProcessStartInfo(python){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+            var start=new ProcessStartInfo(python){WorkingDirectory=launchRoot,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
             foreach(var value in new[]{"-I","-B",server,"--model",model,"--config",model+".json","--port","0","--session",session})start.ArgumentList.Add(value);
             process=Process.Start(start)??throw new InvalidOperationException("Failed to start Lira Piper.");
             var errors=process.StandardError.ReadToEndAsync();

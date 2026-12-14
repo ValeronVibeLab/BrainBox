@@ -16,5 +16,6 @@
     <Compile Include="..\LaboratoryGenerationBudget.cs" Link="LaboratoryGenerationBudget.cs" />
     <Compile Include="..\LaboratorySupplementQueue.cs" Link="LaboratorySupplementQueue.cs" />
     <Compile Include="..\InstructionComposer.cs" Link="InstructionComposer.cs" />
+    <Compile Include="..\WindowsShortPath.cs" Link="WindowsShortPath.cs" />
   </ItemGroup>
 </Project>

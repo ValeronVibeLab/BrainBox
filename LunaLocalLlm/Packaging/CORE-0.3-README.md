@@ -14,9 +14,13 @@ Local GGUF models are not bundled. OpenAI API requires your own OPENAI_API_KEY a
 
 The bundled CPython runtime contains Microsoft Distributable Code. On first launch, BrainBox displays the additional Windows terms included in VoiceRuntime/runtime/LICENSE.txt. You must check the agreement box to continue. Acceptance is saved for the current Windows user; declining exits BrainBox. The full license remains in the package.
 
+BrainBox uses a short Windows path for the bundled voice runtime when the filesystem provides one. If short paths are unavailable and voice startup reports that the folder path is too long, move the extracted BrainBox folder closer to the drive root, for example `C:\BrainBox`.
+
 Локальные GGUF и ключ API в комплект не входят. API требует Интернет, но синтез Лиры работает локально. Для голосового модуля требуется Microsoft Visual C++ Redistributable x64 версии 14.40 или новее. Установщик не включён. Загрузите его с официальной страницы Microsoft: https://aka.ms/vc14/vc_redist.x64.exe. BrainBox проверяет зависимость при запуске и объясняет, как её установить; текстовый чат остаётся доступен, если Runtime отсутствует.
 
 Автономный CPython содержит распространяемый код Microsoft. При первом запуске BrainBox показывает дополнительные условия Windows из VoiceRuntime/runtime/LICENSE.txt. Для продолжения нужно поставить отметку о согласии. Решение сохраняется для текущего пользователя Windows; при отказе BrainBox закрывается. Полный текст лицензии остаётся в комплекте.
+
+Если файловая система поддерживает короткие имена Windows, BrainBox автоматически использует короткий путь для голосового модуля. Если короткие имена недоступны и появляется сообщение о слишком длинном пути, переместите распакованную папку ближе к корню диска, например `C:\BrainBox`.
 
 User settings and chat history remain in %LOCALAPPDATA%\LunaLocalLlm and are shared between BrainBox builds. The voice requires an ASCII-compatible path for eSpeak on Windows; use an ASCII-only extraction path if Windows short paths are unavailable. This is a candidate for the public beta and has not been published.
 

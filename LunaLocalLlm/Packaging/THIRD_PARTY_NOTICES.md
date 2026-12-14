@@ -46,7 +46,9 @@ distribution** while the Lira model rights remain unresolved.
 | NAudio family | `2.2.1` | MIT | `licenses/NAudio-MIT.txt` |
 | Emoji.Wpf | `0.3.4` | WTFPL 2.0 | `licenses/WTFPL-2.0.txt`; includes runtime dependency Stfu 0.1.1 under WTFPL |
 | Microsoft .NET / Windows Desktop runtime | `10.0.12`, self-contained | Microsoft .NET license and third-party notices | `licenses/dotnet-LICENSE.txt`, `licenses/dotnet-ThirdPartyNotices.txt`; includes WPF Typography assemblies |
-| Microsoft C/C++ runtime DLLs | CPython `vcruntime140.dll` and `vcruntime140_1.dll` `14.51.36247.0`; NumPy `msvcp140-*.dll` `14.40.33810.0`; .NET `vcruntime140_cor3.dll` `14.44.35211.0` | Microsoft Distributable Code; Python's additional Windows conditions are in `VoiceRuntime/runtime/LICENSE.txt`; .NET runtime is covered by its own notices | All candidate DLLs are Microsoft-signed. The signer's identity confirms origin, not downstream redistribution eligibility. |
+| CPython Microsoft runtime code | `vcruntime140.dll` and `vcruntime140_1.dll`, `14.51.36247.0`, copied from the CPython `3.14.7` runtime input by `Build-LiraRuntime.ps1` | CPython's Windows `LICENSE.txt` includes additional conditions for Microsoft Distributable Code | The complete Python license is retained at `VoiceRuntime/runtime/LICENSE.txt`; this license states the CPython Windows binary redistribution conditions. |
+| NumPy wheel Microsoft runtime DLL | `msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll`, `14.40.33810.0`, in NumPy `2.5.4` `numpy.libs` | Microsoft-signed binary carried by the official NumPy wheel; separate Microsoft redistribution interpretation for this hash-named copy has not been confirmed | NumPy `DELVEWHEEL`/`RECORD` metadata identifies `numpy-2.5.4-cp314-cp314-win_amd64.whl`; official PyPI wheel SHA-256: `2ca144f15135b6212a5c47b1e2aeca6e412f102f95a2d5d88d8aec77eb255de3`. |
+| .NET/WPF runtime compatibility DLL | `vcruntime140_cor3.dll`, `14.44.35211.0`, from .NET Windows Desktop Runtime `10.0.12` self-contained publish | Microsoft `.NET Library License`; [Microsoft's .NET Windows license inventory](https://github.com/dotnet/core/blob/main/license-information-windows.md) identifies this WPF binary as relicensed under that license | `licenses/dotnet-LICENSE.txt` and `licenses/dotnet-ThirdPartyNotices.txt`. This is not the separately downloadable VC++ Redistributable. |
 | LLVM OpenMP runtime | bundled `libomp.dll` | LLVM license and applicable notices | `LICENSE-LLVM-OPENMP` |
 | Inter font | bundled Regular/SemiBold/Bold | SIL Open Font License 1.1 | `Assets/Fonts/Inter-LICENSE.txt` |
 | Source Sans 3 font | bundled Regular/SemiBold | SIL Open Font License 1.1 | `Assets/Fonts/SourceSans3-LICENSE.txt` |
@@ -56,14 +58,28 @@ distribution** while the Lira model rights remain unresolved.
 The self-contained .NET files are produced by `dotnet publish`; this package
 copies the matching installed .NET `LICENSE.txt` and `ThirdPartyNotices.txt`
 into `licenses/`. `Typography.GlyphLayout.dll` and `Typography.OpenFont.dll`
-are part of the Windows Desktop runtime covered by those notices. CPython's
-bundled `LICENSE.txt` contains additional conditions for Microsoft Distributable
-Code used by its Windows build. The NumPy wheel also contains a Microsoft-signed
-MSVC runtime DLL. Microsoft says redistribution of VC runtime packages and
-individual binaries is limited to licensed Visual Studio users and subject to
-its license terms. No Visual Studio installation or redistribution entitlement
-was verified in the current build environment, so this is an additional open
-release check; removing `VC_redist.x64.exe` alone does not resolve it.
+are part of the Windows Desktop runtime covered by those notices. Microsoft's
+.NET Windows license inventory explicitly lists `vcruntime140_cor3.dll` under
+the .NET Library License and notes that Microsoft relicensed it for .NET/WPF.
+
+CPython's bundled `LICENSE.txt` contains additional conditions for Microsoft
+Distributable Code used by the Windows build. The public candidate retains
+that license file and the two runtime DLLs. A controlled test on the build host
+(which has VC Runtime 14.44.35211 installed) showed Python, NumPy, ONNX Runtime,
+and Piper import successfully without those two app-local CPython DLLs, provided
+the NumPy hash-named DLL remains. This demonstrates a possible system-runtime
+deployment for those ordinary names on that host; it is not a clean-Windows
+test or a legal determination.
+
+NumPy's official Windows wheel includes a separate Microsoft-signed
+`msvcp140` binary under a hash-suffixed name, and its extension import fails
+when this file is omitted even though the normal system `msvcp140.dll` exists.
+Microsoft's general VC++ redistribution guidance and Q&A do not establish
+whether the precise indirect-source/hash-named copy in this candidate is
+cleared. Treat this as an open component-specific licensing question, not as a
+finding that redistribution is prohibited. Do not remove or rename it without
+a compatible NumPy build and a successful clean-machine test. The standalone
+`VC_redist.x64.exe` installer is not bundled.
 
 ## Piper/eSpeak source and build correspondence
 
@@ -97,8 +113,9 @@ self-contained .NET deployment and their notices are included as listed above.
    recording used in the Lira fine-tuning corpus.
 3. Have the Apache-2.0 application / GPL-3.0-or-later adapter and Piper
    aggregation assessment reviewed for the intended public distribution.
-4. Confirm the right to redistribute the included Python/NumPy Microsoft
-   runtime binaries under the applicable Microsoft terms, or agree on a
-   runtime layout that does not bundle them.
+4. Confirm how the CPython Windows additional conditions apply to this
+   downstream package and obtain a licensing determination for NumPy's
+   hash-named Microsoft runtime DLL, or choose and test a NumPy/runtime layout
+   with documented redistribution terms.
 5. Test the final package on a clean Windows x64 computer; that remains a
    separate release-quality check.

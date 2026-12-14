@@ -33,6 +33,8 @@ training and 47 validation segments, about 69 minutes 39 seconds. The local
 records do not establish the copyright owner, speaker consent, redistribution
 permission, or license for every recording in that corpus. No such permission
 is inferred here.
+The source training audio corpus is not included in the BrainBox distribution
+or the Piper/eSpeak corresponding-source archive.
 
 ## Intended use and limitations
 

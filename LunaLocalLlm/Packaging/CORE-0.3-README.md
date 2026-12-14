@@ -18,7 +18,7 @@ The bundled CPython runtime contains Microsoft Distributable Code. On first laun
 
 Автономный CPython содержит распространяемый код Microsoft. При первом запуске BrainBox показывает дополнительные условия Windows из VoiceRuntime/runtime/LICENSE.txt. Для продолжения нужно поставить отметку о согласии. Решение сохраняется для текущего пользователя Windows; при отказе BrainBox закрывается. Полный текст лицензии остаётся в комплекте.
 
-User settings and chat history remain in %LOCALAPPDATA%\LunaLocalLlm and are shared between BrainBox builds. The voice requires an ASCII-compatible path for eSpeak on Windows; use an ASCII-only extraction path if Windows short paths are unavailable. This package is an internal beta candidate, not an already published release.
+User settings and chat history remain in %LOCALAPPDATA%\LunaLocalLlm and are shared between BrainBox builds. The voice requires an ASCII-compatible path for eSpeak on Windows; use an ASCII-only extraction path if Windows short paths are unavailable. This is a candidate for the public beta and has not been published.
 
 Данные сохраняются вне папки программы и общие с другими сборками BrainBox. Если eSpeak не принимает путь с кириллицей и короткие имена Windows отключены, распакуйте в каталог с латинскими буквами. При отмене распознавания Whisper процесс распознавания завершается, временная запись удаляется.
 

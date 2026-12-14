@@ -26,6 +26,12 @@ var tests = new (string Name, Action Body)[]
     ("Speech disabled", () => Equal("**Текст** 😀",ResponseTextNormalizer.ForSpeech("**Текст** 😀",false))),
     ("TTS pipeline cleanup", () => Equal("Привет эй пи ай",TtsService.PrepareForSpeech("**Привет** 😀 API",true))),
     ("TTS pipeline disabled", () => Equal("**Привет** 😀",TtsService.PrepareForSpeech("**Привет** 😀",false))),
+    ("Lira voice migration", () => {var value=System.Text.Json.JsonSerializer.Deserialize<TtsPreferences>("{\"Voice\":\"xenia\",\"Pitch\":\"high\",\"Speed\":1.25,\"PauseMilliseconds\":250}")!;Equal("lira",value.Voice);True(value.Speed==1.25&&value.PauseMilliseconds==250,"legacy speed/pause lost");True(!System.Text.Json.JsonSerializer.Serialize(value).Contains("Pitch"),"unsupported pitch still serialized");}),
+    ("Lira only voice", () => {True(TtsPreferences.KnownVoices.SequenceEqual(new[]{"lira"}),"other voice remains");var value=new TtsPreferences{Voice="aidar"};Equal("lira",value.Voice);}),
+    ("Long TTS fragments", () => {var source=string.Join(' ',Enumerable.Repeat("Длинный ответ 😀 без потери слов",80));var parts=TtsService.SplitSpeechText(source).ToArray();True(parts.Length>1&&parts.All(x=>x.Length<=450),"fragment limit");Equal(source,string.Join(' ',parts));}),
+    ("TTS Unicode boundary", () => {var source=new string('я',449)+"😀"+new string('ю',500);var parts=TtsService.SplitSpeechText(source).ToArray();Equal(source,string.Concat(parts));True(parts.All(x=>!char.IsHighSurrogate(x[^1])&&!char.IsLowSurrogate(x[0])),"split surrogate");}),
+    ("Whisper stdout and stderr drained", WhisperOutputStreams),
+    ("Whisper cancellation kills child", WhisperCancellationKillsChild),
     ("Independent switches", () =>
     {
         var markdownOnly=new ResponseProcessingPreferences{RemoveMarkdown=true,RemoveEmoji=false};
@@ -62,6 +68,23 @@ return failed==0?0:1;
 static string Display(string value)=>ResponseTextNormalizer.ForDisplay(value,new());
 static void Equal(string expected,string actual){if(!string.Equals(expected,actual,StringComparison.Ordinal))throw new InvalidOperationException($"expected <{expected}> actual <{actual}>");}
 static void True(bool value,string message){if(!value)throw new InvalidOperationException(message);}
+
+static void WhisperOutputStreams()
+{
+    using var process=new System.Diagnostics.Process{StartInfo=new System.Diagnostics.ProcessStartInfo("cmd.exe"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true}};
+    process.StartInfo.ArgumentList.Add("/c");process.StartInfo.ArgumentList.Add("echo transcript & echo diagnostic 1>&2");
+    True(process.Start(),"process did not start");var output=WhisperService.ReadProcessOutputAsync(process,CancellationToken.None).GetAwaiter().GetResult();
+    Equal("transcript",output.Trim());True(process.ExitCode==0,"Whisper command exited unsuccessfully");
+}
+
+static void WhisperCancellationKillsChild()
+{
+    using var process=new System.Diagnostics.Process{StartInfo=new System.Diagnostics.ProcessStartInfo("cmd.exe"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true}};
+    process.StartInfo.ArgumentList.Add("/c");process.StartInfo.ArgumentList.Add("ping 127.0.0.1 -n 30 > nul & echo late");
+    True(process.Start(),"process did not start");using var cancellation=new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+    try{WhisperService.ReadProcessOutputAsync(process,cancellation.Token).GetAwaiter().GetResult();throw new InvalidOperationException("cancellation was ignored");}
+    catch(OperationCanceledException){True(process.HasExited,"child process survived cancellation");}
+}
 
 static void LaboratoryHistoryRoundTrip()
 {

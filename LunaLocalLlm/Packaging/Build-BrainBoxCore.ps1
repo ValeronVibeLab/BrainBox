@@ -1,40 +1,41 @@
 param(
-    [string]$OutputPath = (Join-Path $PSScriptRoot "..\artifacts\BrainBox-Core-win-x64"),
-    [string]$LlamaRuntimeSource = (Join-Path $PSScriptRoot "..\bin\Release\net10.0-windows")
+    [string]$OutputPath = (Join-Path $PSScriptRoot '..\artifacts\BrainBox-Core-0.3.1-beta-win-x64'),
+    [string]$LlamaRuntimeSource = (Join-Path $PSScriptRoot '..\bin\Release\net10.0-windows')
 )
-
-$ErrorActionPreference = 'Stop'
-$projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$project = Join-Path $projectRoot 'LunaLocalLlm.csproj'
-
-if (-not (Test-Path -LiteralPath (Join-Path $LlamaRuntimeSource 'llama-server.exe'))) {
-    throw "Не найден llama.cpp runtime: $LlamaRuntimeSource. Укажите -LlamaRuntimeSource с llama-server.exe."
+$ErrorActionPreference='Stop'
+$projectRoot=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if(Test-Path -LiteralPath $OutputPath){throw 'Choose a new output directory; an existing build is never deleted automatically.'}
+foreach($file in 'llama-server.exe','llama-fit-params.exe'){
+    if(-not(Test-Path -LiteralPath (Join-Path $LlamaRuntimeSource $file))){throw "Missing llama.cpp component: $file"}
 }
-if (-not (Test-Path -LiteralPath (Join-Path $LlamaRuntimeSource 'llama-fit-params.exe'))) {
-    throw "Не найден llama-fit-params.exe в runtime: $LlamaRuntimeSource. Сборка с автоматическим контекстом невозможна."
+foreach($file in 'VoiceRuntime\runtime\python.exe','VoiceRuntime\models\lira-v4-70000.onnx','VoiceRuntime\models\lira-v4-70000.onnx.json','WhisperRuntime\Release\whisper-cli.exe','WhisperRuntime\ggml-base.bin'){
+    if(-not(Test-Path -LiteralPath (Join-Path $projectRoot $file))){throw "Missing voice component: $file"}
 }
-
-if (Test-Path -LiteralPath $OutputPath) { Remove-Item -LiteralPath $OutputPath -Recurse -Force }
-New-Item -ItemType Directory -Path $OutputPath -Force | Out-Null
-
-dotnet publish $project -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -o $OutputPath
-if ($LASTEXITCODE -ne 0) { throw 'Публикация BrainBox Core завершилась с ошибкой.' }
-
-# llama.cpp is intentionally kept as a separate local runtime. Copy only files required by
-# llama-server and the existing context estimator; models and diagnostic logs never enter Core.
-$runtimePatterns = @('llama*.exe','llama*.dll','ggml*.dll','ggml*.exe','mtmd.dll','libomp.dll')
-foreach ($pattern in $runtimePatterns) {
+dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -p:Version=0.3.1-beta -p:DebugType=None -o $OutputPath
+if($LASTEXITCODE -ne 0){throw 'Core publish failed.'}
+foreach($pattern in 'llama*.exe','llama*.dll','ggml*.dll','ggml*.exe','mtmd.dll','libomp.dll','LICENSE-LLVM-OPENMP*'){
     Get-ChildItem -LiteralPath $LlamaRuntimeSource -File -Filter $pattern | Copy-Item -Destination $OutputPath -Force
 }
-if (-not (Test-Path -LiteralPath (Join-Path $OutputPath 'llama-fit-params.exe'))) {
-    throw "llama-fit-params.exe не попал в Core-поставку. Сборка остановлена."
+Copy-Item (Join-Path $PSScriptRoot 'CORE-0.3-README.md') (Join-Path $OutputPath 'README.md')
+Copy-Item (Join-Path $PSScriptRoot 'VOICE_LICENSES.md') (Join-Path $OutputPath 'VOICE_LICENSES.md')
+Copy-Item (Join-Path $projectRoot '..\LICENSE') (Join-Path $OutputPath 'LICENSE')
+$licenses=Join-Path $OutputPath 'licenses'
+New-Item -ItemType Directory -Force -Path $licenses | Out-Null
+Copy-Item (Join-Path $PSScriptRoot 'ThirdPartyLicenses\*') -Destination $licenses -Force
+$dotnetRoot=Split-Path (Get-Command dotnet).Source -Parent
+foreach($file in @(@{Source='LICENSE.txt';Target='dotnet-LICENSE.txt'},@{Source='ThirdPartyNotices.txt';Target='dotnet-ThirdPartyNotices.txt'})){
+    $source=Join-Path $dotnetRoot $file.Source
+    if(-not(Test-Path -LiteralPath $source)){throw "Missing .NET redistribution notice: $source"}
+    Copy-Item -LiteralPath $source -Destination (Join-Path $licenses $file.Target) -Force
 }
-
-$forbidden = @('*.gguf','server-error.log','server-out.log','*.pdb')
-foreach ($pattern in $forbidden) { Get-ChildItem -LiteralPath $OutputPath -File -Filter $pattern -ErrorAction SilentlyContinue | Remove-Item -Force }
-Get-ChildItem -LiteralPath $OutputPath -Directory -Filter 'TtsRuntime' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
-Get-ChildItem -LiteralPath $OutputPath -Directory -Filter 'WhisperRuntime' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
-
-Copy-Item (Join-Path $PSScriptRoot 'CORE-README.txt') (Join-Path $OutputPath 'README.txt') -Force
-Copy-Item (Join-Path $PSScriptRoot 'BRAINBOX_CORE_GUIDE.md') (Join-Path $OutputPath 'ИНСТРУКЦИЯ.md') -Force
-Write-Host "BrainBox Core ready: $OutputPath"
+Copy-Item (Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.md') (Join-Path $OutputPath 'THIRD_PARTY_NOTICES.md')
+Copy-Item (Join-Path $PSScriptRoot 'MODEL_CARD.md') (Join-Path $OutputPath 'MODEL_CARD.md')
+foreach($pattern in '*.gguf','*.log','*.jsonl','*.pdb','app-settings.json','tts-settings.json','chats.json','operations.jsonl','model-profiles.json'){
+    $bad=Get-ChildItem -LiteralPath $OutputPath -Recurse -File -Filter $pattern
+    if($bad){throw "Forbidden payload: $($bad[0].FullName)"}
+}
+if(Test-Path -LiteralPath (Join-Path $OutputPath 'prerequisites\VC_redist.x64.exe')){throw 'The Microsoft VC++ installer must not be bundled.'}
+foreach($pattern in 'TtsRuntime','torch','torchgen'){
+    if(Get-ChildItem -LiteralPath $OutputPath -Recurse -Directory -Filter $pattern){throw "Unwanted legacy runtime: $pattern"}
+}
+Write-Host "BrainBox Core 0.3.1-beta ready: $OutputPath"

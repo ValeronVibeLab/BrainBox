@@ -9,6 +9,9 @@
 **/_temp_hybrid_build/
 
 # Local runtime data
+LunaLocalLlm/VoiceRuntime/runtime/
+LunaLocalLlm/VoiceRuntime/models/
+**/__pycache__/
 **/*.log
 **/logs/
 **/chats/
@@ -26,6 +29,7 @@
 # Large model/runtime binaries (kept outside GitHub; obtain through packaging)
 LunaLocalLlm/TtsRuntime/runtime/Lib/site-packages/torch/lib/torch_cpu.dll
 LunaLocalLlm/WhisperRuntime/ggml-base.bin
+LunaLocalLlm/Packaging/prerequisites/VC_redist.x64.exe
 
 # IDE and OS files
 .vs/

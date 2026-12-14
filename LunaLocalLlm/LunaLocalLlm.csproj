@@ -10,6 +10,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>Assets\BrainBoxIcon.ico</ApplicationIcon>
     <CoreBuild Condition="'$(CoreBuild)' == ''">false</CoreBuild>
+    <Version>0.3.1-beta</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -30,13 +31,21 @@
     <Content Include="Assets\Fonts\SourceSans3-LICENSE.txt"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="Assets\BrainBoxIcon.ico"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="Assets\BrainBoxIcon.png"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="TtsRuntime\**" Condition="'$(CoreBuild)' != 'true'"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="WhisperRuntime\**" Condition="'$(CoreBuild)' != 'true'"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="VoiceRuntime\**" Exclude="VoiceRuntime\**\__pycache__\**"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="WhisperRuntime\**"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <PackageReference Include="Emoji.Wpf" Version="0.3.4" />
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>
   <PropertyGroup Condition="'$(CoreBuild)' == 'true'">
     <DefineConstants>$(DefineConstants);BRAINBOX_CORE</DefineConstants>
   </PropertyGroup>
+
+  <!-- Native inference runtime must accompany ordinary publish as well as packaged builds. -->
+  <ItemGroup>
+    <Content Include="bin\Release\net10.0-windows\llama*.exe;bin\Release\net10.0-windows\llama*.dll;bin\Release\net10.0-windows\ggml*.dll;bin\Release\net10.0-windows\mtmd.dll;bin\Release\net10.0-windows\libomp.dll;bin\Release\net10.0-windows\LICENSE-LLVM-OPENMP*">
+      <Link>%(Filename)%(Extension)</Link>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
 
 </Project>

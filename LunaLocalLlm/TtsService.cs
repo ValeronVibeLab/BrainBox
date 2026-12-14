@@ -15,7 +15,10 @@ public sealed class TtsService : IAsyncDisposable
     readonly HttpClient http = new();
     readonly object gate = new();
     readonly object playbackGate = new();
-    readonly Queue<string> pending = new();
+    readonly SemaphoreSlim startupGate = new(1,1);
+    readonly string runtimeDirectory;
+    Exception? speechError;
+    Uri? endpoint;
     Process? process;
     Channel<string>? channel;
     Task? worker;
@@ -31,34 +34,59 @@ public sealed class TtsService : IAsyncDisposable
     public bool CleanResponseText { get; set; } = true;
     public TtsPreferences Preferences { get; }=TtsPreferences.Load();
     public event EventHandler<bool>? PlaybackStateChanged;
+    public event EventHandler<string>? SpeechFailed;
+    public TtsService(string? runtimeDirectory=null)=>this.runtimeDirectory=runtimeDirectory??AppContext.BaseDirectory;
     public bool IsPlaybackActive { get { lock(playbackGate)return playbackActive; } }
     public bool SpeechWasPlayed => Volatile.Read(ref speechPlayed)!=0;
 
-    public bool IsReady => process is { HasExited: false };
+    public bool IsReady => endpoint!=null && process is { HasExited: false };
 
     public async Task StartAsync(CancellationToken token)
     {
-        if (IsReady) return;
-        var root=Path.Combine(AppContext.BaseDirectory,"TtsRuntime"); var python=Path.Combine(root,"runtime","python.exe"); var server=Path.Combine(root,"server.py"); var model=Path.Combine(root,"models","v5_5_ru.pt");
-        if(!File.Exists(python)||!File.Exists(server)||!File.Exists(model)) throw new FileNotFoundException("Локальный Silero TTS не найден.");
-        var log=Path.Combine(Path.GetTempPath(),"luna-silero-tts.log"); var args=$"\"{server}\" --host 127.0.0.1 --port 8794 --model \"{model}\" --settings \"{Path.Combine(root,"settings.json")}\" --log \"{log}\"";
-        process=Process.Start(new ProcessStartInfo(python,args){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true})??throw new InvalidOperationException("Не удалось запустить Silero TTS.");
-        http.BaseAddress=new Uri("http://127.0.0.1:8794"); for(var i=0;i<80;i++){token.ThrowIfCancellationRequested();try{if((await http.GetAsync("/health",token)).IsSuccessStatusCode)return;}catch{}await Task.Delay(250,token);}throw new TimeoutException("Silero TTS не подтвердил готовность.");
+        await startupGate.WaitAsync(token);
+        try
+        {
+            if(IsReady)return;
+            var root=Path.Combine(runtimeDirectory,"VoiceRuntime");
+            var python=Path.Combine(root,"runtime","python.exe");var server=Path.Combine(root,"server.py");var model=Path.Combine(root,"models","lira-v4-70000.onnx");
+            if(!File.Exists(python)||!File.Exists(server)||!File.Exists(model)||!File.Exists(model+".json"))throw new FileNotFoundException(AppText.Pick("Комплект озвучки Лиры не найден. Текстовый чат остаётся доступен.","Lira voice runtime is missing. Text chat remains available."));
+            process?.Dispose();endpoint=null;
+            var session=Guid.NewGuid().ToString("N");
+            var start=new ProcessStartInfo(python){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+            foreach(var value in new[]{"-I","-B",server,"--model",model,"--config",model+".json","--port","0","--session",session})start.ArgumentList.Add(value);
+            process=Process.Start(start)??throw new InvalidOperationException("Failed to start Lira Piper.");
+            var errors=process.StandardError.ReadToEndAsync();
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);timeout.CancelAfter(TimeSpan.FromSeconds(45));
+            try
+            {
+                var line=await process.StandardOutput.ReadLineAsync(timeout.Token)??throw new InvalidOperationException("Lira exited before readiness: "+(await errors));
+                using var ready=JsonDocument.Parse(line);
+                if(!ready.RootElement.GetProperty("ready").GetBoolean()||ready.RootElement.GetProperty("session").GetString()!=session)throw new InvalidOperationException("Invalid Lira readiness response.");
+                endpoint=new Uri($"http://127.0.0.1:{ready.RootElement.GetProperty("port").GetInt32()}");
+                using var health=await http.GetAsync(new Uri(endpoint,"/health"),timeout.Token);health.EnsureSuccessStatusCode();
+                using var info=JsonDocument.Parse(await health.Content.ReadAsStringAsync(timeout.Token));
+                if(!info.RootElement.GetProperty("model_loaded").GetBoolean()||info.RootElement.GetProperty("session").GetString()!=session)throw new InvalidOperationException("Lira model is not ready.");
+                _=process.StandardOutput.ReadToEndAsync();
+            }
+            catch
+            {
+                endpoint=null;try{if(!process.HasExited)process.Kill(true);await process.WaitForExitAsync();}catch{}process.Dispose();process=null;throw;
+            }
+        }
+        finally{startupGate.Release();}
     }
 
     public async Task SpeakAsync(IEnumerable<string> sentences,CancellationToken token)
     {
-        lock(gate){foreach(var s in sentences.Select(value=>PrepareForSpeech(value,CleanResponseText)).Where(x=>!string.IsNullOrWhiteSpace(x)))pending.Enqueue(s);}
-        try
-        {
-            while(true){token.ThrowIfCancellationRequested();string? sentence;lock(gate){sentence=pending.Count>0?pending.Dequeue():null;}if(sentence==null)return;var bytes=await SynthesizeAsync(sentence,token);var file=Path.Combine(Path.GetTempPath(),$"luna-tts-{Guid.NewGuid():N}.wav");await File.WriteAllBytesAsync(file,bytes,token);await PlayAsync(file,token);TryDelete(file);}
-        }
-        finally { CloseOutput(); }
+        await StartAsync(token);BeginSpeech(token);
+        foreach(var sentence in sentences)EnqueueSentence(sentence);
+        await FinishSpeechAsync();
     }
 
     public void BeginSpeech(CancellationToken token)
     {
         Stop();
+        speechError=null;
         Interlocked.Exchange(ref speechPlayed,0);
         var version=Interlocked.Increment(ref speechVersion);
         var localCancel=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -70,16 +98,20 @@ public sealed class TtsService : IAsyncDisposable
             {
                 await foreach(var s in localChannel.Reader.ReadAllAsync(localCancel.Token))
                 {
+                    var file=Path.Combine(Path.GetTempPath(),$"luna-tts-{Guid.NewGuid():N}.wav");
                     try
                     {
-                        var bytes=await SynthesizeAsync(s,localCancel.Token); var file=Path.Combine(Path.GetTempPath(),$"luna-tts-{Guid.NewGuid():N}.wav");
-                        await File.WriteAllBytesAsync(file,bytes,localCancel.Token); await PlayAsync(file,localCancel.Token); TryDelete(file);
+                        var bytes=await SynthesizeAsync(s,localCancel.Token);
+                        localCancel.Token.ThrowIfCancellationRequested();
+                        await File.WriteAllBytesAsync(file,bytes,localCancel.Token); await PlayAsync(file,localCancel.Token,version);
                     }
                     catch(OperationCanceledException){throw;}
-                    catch(Exception ex){AudioDiagnostics.Log($"TTS fragment failed: {ex.Message}");File.AppendAllText(Path.Combine(Path.GetTempPath(),"luna-silero-client.log"),$"{DateTime.UtcNow:O} TTS fragment failed: {ex.Message}{Environment.NewLine}");}
+                    catch(Exception ex){AudioDiagnostics.Log($"Lira TTS fragment failed: {ex.Message}");throw;}
+                    finally{TryDelete(file);}
                 }
             }
             catch(OperationCanceledException){}
+            catch(Exception error){if(version==Volatile.Read(ref speechVersion)){speechError=error;SpeechFailed?.Invoke(this,error.Message);}}
             finally
             {
                 if(version==Volatile.Read(ref speechVersion))
@@ -94,27 +126,34 @@ public sealed class TtsService : IAsyncDisposable
         lock(gate){worker=localWorker;}
     }
 
-    public void EnqueueSentence(string sentence){var prepared=PrepareForSpeech(sentence,CleanResponseText);if(string.IsNullOrWhiteSpace(prepared))return;Channel<string>? target;lock(gate)target=channel;target?.Writer.TryWrite(prepared);}
+    public void EnqueueSentence(string sentence){var prepared=PrepareForSpeech(sentence,CleanResponseText);if(string.IsNullOrWhiteSpace(prepared))return;Channel<string>? target;lock(gate)target=channel;foreach(var part in SplitSpeechText(prepared))target?.Writer.TryWrite(part);}
+
+    internal static IEnumerable<string> SplitSpeechText(string text)
+    {
+        while(text.Length>450){var cut=text.LastIndexOf(' ',450);if(cut<150)cut=450;if(char.IsHighSurrogate(text[cut-1]))cut--;yield return text[..cut].Trim();text=text[cut..].TrimStart();}
+        if(text.Length>0)yield return text;
+    }
 
     public void CompleteSpeech(){Channel<string>? target;lock(gate){target=channel;channel=null;}target?.Writer.TryComplete();}
 
     public async Task FinishSpeechAsync()
     {
         CompleteSpeech();Task? current;lock(gate)current=worker;if(current!=null)try{await current;}catch(OperationCanceledException){}
+        if(speechError!=null)throw new InvalidOperationException("Lira playback failed.",speechError);
     }
 
     public async Task<IReadOnlyList<string>> GetAvailableVoicesAsync(CancellationToken token)
     {
         await StartAsync(token);
-        using var response=await http.GetAsync("/v1/voices",token);
-        if(!response.IsSuccessStatusCode) throw new HttpRequestException($"Silero TTS {(int)response.StatusCode}: не удалось получить список голосов.");
+        using var response=await http.GetAsync(new Uri(endpoint!,"/v1/voices"),token);
+        if(!response.IsSuccessStatusCode) throw new HttpRequestException($"Lira TTS {(int)response.StatusCode}: failed to get voice.");
         using var document=JsonDocument.Parse(await response.Content.ReadAsStreamAsync(token));
         return document.RootElement.GetProperty("voices").EnumerateArray()
             .Select(value=>value.GetString()).Where(value=>!string.IsNullOrWhiteSpace(value))
             .Select(value=>value!).ToArray();
     }
 
-    async Task<byte[]> SynthesizeAsync(string text,CancellationToken token){var voice=Preferences.Voice;var speed=Preferences.Speed;var pitch=Preferences.Pitch;using var body=new StringContent(JsonSerializer.Serialize(new{text,voice,speed,pitch}),Encoding.UTF8,"application/json");using var r=await http.PostAsync("/v1/synthesize",body,token);if(!r.IsSuccessStatusCode){var details=await r.Content.ReadAsStringAsync(token);throw new HttpRequestException($"Silero TTS {(int)r.StatusCode}: {details}");}return await r.Content.ReadAsByteArrayAsync(token);}
+    async Task<byte[]> SynthesizeAsync(string text,CancellationToken token){await StartAsync(token);var voice="lira";var speed=Preferences.Speed;using var body=new StringContent(JsonSerializer.Serialize(new{text,voice,speed}),Encoding.UTF8,"application/json");using var r=await http.PostAsync(new Uri(endpoint!,"/v1/synthesize"),body,token);if(!r.IsSuccessStatusCode)throw new HttpRequestException($"Lira TTS {(int)r.StatusCode}: synthesis failed.");return await r.Content.ReadAsByteArrayAsync(token);}
 
     internal static string PrepareForSpeech(string text,bool cleanResponseText=true)
     {
@@ -141,13 +180,14 @@ public sealed class TtsService : IAsyncDisposable
         var result=new StringBuilder();foreach(var c in word.ToLowerInvariant())result.Append(map[c]);return result.ToString();
     }
 
-    async Task PlayAsync(string file,CancellationToken token)
+    async Task PlayAsync(string file,CancellationToken token,long version)
     {
         using var reader = new WaveFileReader(file);
         BufferedWaveProvider buffer;
         var startedPlayback=false;
         lock (playbackGate)
         {
+            token.ThrowIfCancellationRequested();if(version!=Volatile.Read(ref speechVersion))throw new OperationCanceledException(token);
             if (output == null)
             {
                 outputDevice = AudioDevices.Resolve(DataFlow.Render, OutputDeviceId, out var fallback);
@@ -171,7 +211,12 @@ public sealed class TtsService : IAsyncDisposable
         using var resampler=new MediaFoundationResampler(reader,buffer.WaveFormat){ResamplerQuality=60};
         var bytes = new byte[16384];
         int read;
-        while ((read = resampler.Read(bytes, 0, bytes.Length)) > 0) buffer.AddSamples(bytes, 0, read);
+        while ((read = resampler.Read(bytes, 0, bytes.Length)) > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            while(buffer.BufferLength-buffer.BufferedBytes<read)await Task.Delay(10,token);
+            lock(playbackGate){token.ThrowIfCancellationRequested();if(version!=Volatile.Read(ref speechVersion))throw new OperationCanceledException(token);buffer.AddSamples(bytes,0,read);}
+        }
         while (buffer.BufferedBytes > 0) await Task.Delay(10, token);
         var pause=Preferences.PauseMilliseconds;
         if(pause>0){var silence=new byte[Math.Max(1,buffer.WaveFormat.AverageBytesPerSecond*pause/1000)];buffer.AddSamples(silence,0,silence.Length);while(buffer.BufferedBytes>0)await Task.Delay(10,token);}
@@ -183,7 +228,7 @@ public sealed class TtsService : IAsyncDisposable
         Interlocked.Increment(ref speechVersion);
         Interlocked.Exchange(ref speechPlayed,0);
         CancellationTokenSource? cancel;Channel<string>? current;
-        lock(gate){pending.Clear();cancel=speechCancel;speechCancel=null;current=channel;channel=null;worker=null;}
+        lock(gate){cancel=speechCancel;speechCancel=null;current=channel;channel=null;worker=null;}
         try{cancel?.Cancel();}catch(ObjectDisposedException){}
         current?.Writer.TryComplete();
         CloseOutput();

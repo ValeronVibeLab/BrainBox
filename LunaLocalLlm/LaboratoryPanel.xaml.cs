@@ -41,7 +41,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     }
     public void SetToolsActive(bool active)
     {
-        var brush=(Brush)new BrushConverter().ConvertFromString(active?"#4E4528":"#2A2A2A")!;JournalBorder.BorderBrush=DetailsBorder.BorderBrush=brush;DevelopmentTitle.Foreground=(Brush)new BrushConverter().ConvertFromString(active?"#D0B85E":"#8C8C8C")!;
+        var brush=(Brush)new BrushConverter().ConvertFromString(active?"#C4C2CE":"#2E2D38")!;JournalBorder.BorderBrush=DetailsBorder.BorderBrush=brush;DevelopmentTitle.Foreground=(Brush)new BrushConverter().ConvertFromString(active?"#FFE27A":"#8C8C8C")!;
     }
     void ToolsModeToggle_Changed(object sender,RoutedEventArgs e){if(synchronizingModes)return;ToolsModeChanged?.Invoke(ToolsModeToggle.IsChecked==true);}
     void FullAccessToggle_Changed(object sender,RoutedEventArgs e){if(synchronizingModes)return;FullAccessChanged?.Invoke(FullAccessToggle.IsChecked==true);}

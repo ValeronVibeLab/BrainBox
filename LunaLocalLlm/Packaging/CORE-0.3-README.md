@@ -1,0 +1,27 @@
+# BrainBox Core 0.3.1-beta — Lira Voice
+
+Extract the entire folder and run LunaLocalLlm.exe. Lira 70k is the only TTS voice. The package includes a private Python 3.14 runtime, Piper CPU, ONNX Runtime, the voice and Whisper recognition. No separate Python or GPU toolkit is required.
+
+Распакуйте папку целиком и запустите LunaLocalLlm.exe. Лира 70k — единственный голос озвучки. В комплекте автономные Python/Piper/ONNX Runtime и Whisper. Отдельно устанавливать Python не нужно. Версия 0.3.1 также включает автоматический разговор через микрофон для подключённых моделей OpenAI API.
+
+Voice settings / Озвучка: choose microphone/speakers, speech speed and pause. Pitch control is unavailable for this voice and has been removed. The Voice checkbox enables spoken responses. Start conversation uses the microphone and resumes listening after speech completes. Stop cancels generation, queued speech and playback.
+
+In voice conversation, Stop response cancels only the current reply and returns to listening. End conversation cancels the full session.
+
+Настройки голоса: микрофон, динамики, скорость и пауза. Регулировка высоты удалена: модель её не поддерживает. «Голос» включает озвучку ответов; «Начать разговор» — диалог через микрофон. «Остановить ответ» отменяет генерацию и очередь речи.
+
+Local GGUF models are not bundled. OpenAI API requires your own OPENAI_API_KEY and Internet access; voice synthesis itself is local and offline. If Windows reports that the Microsoft Visual C++ Runtime is missing, install the official x64 package from Microsoft: https://aka.ms/vc14/vc_redist.x64.exe. The installer is not bundled with BrainBox.
+
+The bundled CPython runtime contains Microsoft Distributable Code. Its additional Windows conditions are included in VoiceRuntime/runtime/LICENSE.txt and apply to that code.
+
+Локальные GGUF и ключ API в комплект не входят. API требует Интернет, но синтез Лиры работает локально. Если Windows сообщит об отсутствии Microsoft Visual C++ Runtime, установите официальный x64-пакет Microsoft: https://aka.ms/vc14/vc_redist.x64.exe. Установщик не включён в BrainBox.
+
+Автономный CPython содержит распространяемый код Microsoft. Дополнительные условия для Windows находятся в VoiceRuntime/runtime/LICENSE.txt и применяются к этому коду.
+
+User settings and chat history remain in %LOCALAPPDATA%\LunaLocalLlm and are shared between BrainBox builds. The voice requires an ASCII-compatible path for eSpeak on Windows; use an ASCII-only extraction path if Windows short paths are unavailable. This package is an internal beta candidate, not an already published release.
+
+Данные сохраняются вне папки программы и общие с другими сборками BrainBox. Если eSpeak не принимает путь с кириллицей и короткие имена Windows отключены, распакуйте в каталог с латинскими буквами. При отмене распознавания Whisper процесс распознавания завершается, временная запись удаляется.
+
+See THIRD_PARTY_NOTICES.md, VOICE_LICENSES.md and licenses/ for component terms. MODEL_CARD.md records known Lira provenance; its redistribution rights remain unconfirmed. This package is not cleared for public release until those rights are established. This separate candidate does not change the preserved 0.2.1-beta checkpoint.
+
+Corresponding Piper/eSpeak source is prepared separately as BrainBox-ThirdParty-Sources.zip and is distributed alongside the application archive when released.

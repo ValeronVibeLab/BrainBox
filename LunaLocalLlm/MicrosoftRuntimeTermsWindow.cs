@@ -21,9 +21,10 @@ internal sealed class MicrosoftRuntimeTermsWindow : Window
     {
         Title = "BrainBox — Microsoft component terms";
         Width = 650;
-        Height = 560;
+        Height = Math.Min(560, Math.Max(360, SystemParameters.WorkArea.Height - 32));
         MinWidth = 500;
-        MinHeight = 420;
+        MinHeight = Math.Min(420, Height);
+        MaxHeight = Math.Max(360, SystemParameters.WorkArea.Height - 32);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.CanResize;
@@ -53,15 +54,21 @@ internal sealed class MicrosoftRuntimeTermsWindow : Window
         titleBar.MouseLeftButtonDown += (_, e) => { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
         layout.Children.Add(titleBar);
 
-        var body = new StackPanel { Margin = new Thickness(18, 15, 18, 12) };
-        body.Children.Add(new TextBlock
+        var body = new Grid { Margin = new Thickness(18, 15, 18, 12) };
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var introduction = new TextBlock
         {
             Text = AppText.Pick("В составе BrainBox поставляется CPython для голосового синтеза. Ниже приведены дополнительные условия Microsoft, включённые в лицензию этого Windows-runtime.", "BrainBox includes CPython for voice synthesis. The additional Microsoft terms below are reproduced from the license shipped with this Windows runtime."),
             TextWrapping = TextWrapping.Wrap, Foreground = Brush("#C8C8CC"), FontSize = 13, Margin = new Thickness(0, 0, 0, 12)
-        });
-        var termsText = new TextBox { Text = terms, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Background = Brush("#101015"), Foreground = Brush("#D0D0D0"), BorderBrush = Brush("#383643"), BorderThickness = new Thickness(1), Padding = new Thickness(10), FontSize = 12 };
+        };
+        body.Children.Add(introduction);
+        var termsText = new TextBox { Text = terms, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Visible, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalContentAlignment = VerticalAlignment.Top, Background = Brush("#101015"), Foreground = Brush("#D0D0D0"), BorderBrush = Brush("#383643"), BorderThickness = new Thickness(1), Padding = new Thickness(10), FontSize = 12, MinHeight = 100 };
+        Grid.SetRow(termsText, 1);
         body.Children.Add(termsText);
         var agree = new CheckBox { Content = new TextBlock { Text = AppText.Pick("Я ознакомился(-ась) и принимаю приведённые выше дополнительные условия.", "I have read and agree to the additional terms shown above."), TextWrapping = TextWrapping.Wrap }, Foreground = Brush("#E0E0E0"), Margin = new Thickness(0, 14, 0, 0), FontSize = 12 };
+        Grid.SetRow(agree, 2);
         body.Children.Add(agree);
         Grid.SetRow(body, 1);
         layout.Children.Add(body);

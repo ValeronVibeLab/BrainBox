@@ -49,7 +49,7 @@ distribution** while the Lira model rights remain unresolved.
 | Emoji.Wpf | `0.3.4` | WTFPL 2.0 | `licenses/WTFPL-2.0.txt`; includes runtime dependency Stfu 0.1.1 under WTFPL |
 | Microsoft .NET / Windows Desktop runtime | `10.0.12`, self-contained | Microsoft .NET license and third-party notices | `licenses/dotnet-LICENSE.txt`, `licenses/dotnet-ThirdPartyNotices.txt`; includes WPF Typography assemblies |
 | CPython Microsoft runtime code | `vcruntime140.dll` and `vcruntime140_1.dll`, `14.51.36247.0`, copied from the CPython `3.14.7` runtime input by `Build-LiraRuntime.ps1` | CPython's Windows `LICENSE.txt` includes additional conditions for Microsoft Distributable Code | The complete Python license is retained at `VoiceRuntime/runtime/LICENSE.txt`; this license states the CPython Windows binary redistribution conditions. |
-| NumPy wheel Microsoft runtime DLL | `msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll`, `14.40.33810.0`, in NumPy `2.5.4` `numpy.libs` | Microsoft-signed binary carried by the official NumPy wheel; separate Microsoft redistribution interpretation for this hash-named copy has not been confirmed | NumPy `DELVEWHEEL`/`RECORD` metadata identifies `numpy-2.5.4-cp314-cp314-win_amd64.whl`; official PyPI wheel SHA-256: `2ca144f15135b6212a5c47b1e2aeca6e412f102f95a2d5d88d8aec77eb255de3`. |
+| NumPy system runtime dependency | NumPy `2.5.4` extensions are patched during packaging to import the standard `msvcp140.dll` name; the hash-suffixed copy from the official NumPy wheel is removed only after both patched imports and package metadata are verified | Requires Microsoft Visual C++ Redistributable x64 `14.40.33810` or newer; not bundled | `Packaging/Prepare-NumPySystemRuntime.ps1` verifies NumPy version, the original signed DLL hash/version, exact extension references, and the final removal. User-facing instructions and official installer link are in `CORE-0.3-README.md`. |
 | .NET/WPF runtime compatibility DLL | `vcruntime140_cor3.dll`, `14.44.35211.0`, from .NET Windows Desktop Runtime `10.0.12` self-contained publish | Microsoft `.NET Library License`; [Microsoft's .NET Windows license inventory](https://github.com/dotnet/core/blob/main/license-information-windows.md) identifies this WPF binary as relicensed under that license | `licenses/dotnet-LICENSE.txt` and `licenses/dotnet-ThirdPartyNotices.txt`. This is not the separately downloadable VC++ Redistributable. |
 | LLVM OpenMP runtime | bundled `libomp.dll` | LLVM license and applicable notices | `LICENSE-LLVM-OPENMP` |
 | Inter font | bundled Regular/SemiBold/Bold | SIL Open Font License 1.1 | `Assets/Fonts/Inter-LICENSE.txt` |
@@ -65,23 +65,27 @@ are part of the Windows Desktop runtime covered by those notices. Microsoft's
 the .NET Library License and notes that Microsoft relicensed it for .NET/WPF.
 
 CPython's bundled `LICENSE.txt` contains additional conditions for Microsoft
-Distributable Code used by the Windows build. The public candidate retains
-that license file and the two runtime DLLs. A controlled test on the build host
-(which has VC Runtime 14.44.35211 installed) showed Python, NumPy, ONNX Runtime,
-and Piper import successfully without those two app-local CPython DLLs, provided
-the NumPy hash-named DLL remains. This demonstrates a possible system-runtime
-deployment for those ordinary names on that host; it is not a clean-Windows
-test or a legal determination.
+Distributable Code used by the Windows build. The application now presents the
+exact CPython license section at first launch, requires an explicit checkbox
+acceptance, and stores the accepted terms version and UTC time under the current
+user's `%LOCALAPPDATA%\LunaLocalLlm\microsoft-runtime-terms.json`. Declining or
+failing to display the bundled terms prevents startup. The full `LICENSE.txt`
+remains in the package. This implements the end-user agreement step stated by
+that CPython license; it is not a legal opinion about other distribution duties.
 
-NumPy's official Windows wheel includes a separate Microsoft-signed
-`msvcp140` binary under a hash-suffixed name, and its extension import fails
-when this file is omitted even though the normal system `msvcp140.dll` exists.
-Microsoft's general VC++ redistribution guidance and Q&A do not establish
-whether the precise indirect-source/hash-named copy in this candidate is
-cleared. Treat this as an open component-specific licensing question, not as a
-finding that redistribution is prohibited. Do not remove or rename it without
-a compatible NumPy build and a successful clean-machine test. The standalone
-`VC_redist.x64.exe` installer is not bundled.
+NumPy's official Windows wheel included a Microsoft-signed `msvcp140` binary
+under a hash-suffixed name. In the candidate runtime, exactly two NumPy
+extensions referenced that private name. A controlled packaging step changes
+those import strings to the standard `msvcp140.dll`, updates NumPy `RECORD`,
+then removes the hash-named DLL. This was verified in an isolated runtime copy
+on Windows with Microsoft VC Runtime `14.44.35211.0`: NumPy `2.5.4`, ONNX
+Runtime `1.32.0`, Piper imports, and a real Lira synthesis request returned HTTP
+200 with a valid non-empty WAV. The packaging step fails closed if the wheel,
+DLL hash/version, target extension names, or exact reference counts differ.
+This verifies the approach on the development host, not on clean Windows.
+Require the official Microsoft Visual C++ Redistributable x64 `14.40.33810` or
+newer; BrainBox checks the system DLL version at startup and shows the official
+download URL if it is missing or too old. The installer remains unbundled.
 
 ## Piper/eSpeak source and build correspondence
 
@@ -115,9 +119,5 @@ self-contained .NET deployment and their notices are included as listed above.
    recording used in the Lira fine-tuning corpus.
 3. Have the Apache-2.0 application / GPL-3.0-or-later adapter and Piper
    aggregation assessment reviewed for the intended public distribution.
-4. Confirm how the CPython Windows additional conditions apply to this
-   downstream package and obtain a licensing determination for NumPy's
-   hash-named Microsoft runtime DLL, or choose and test a NumPy/runtime layout
-   with documented redistribution terms.
-5. Test the final package on a clean Windows x64 computer; that remains a
+4. Test the final package on a clean Windows x64 computer; that remains a
    separate release-quality check.

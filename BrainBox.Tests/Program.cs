@@ -53,6 +53,9 @@ var tests = new (string Name, Action Body)[]
     ("Laboratory process denied", LaboratoryProcessDenied),
     ("Laboratory full access bypasses approval", LaboratoryFullAccessBypassesApproval),
     ("Laboratory full access preference serialization", LaboratoryFullAccessPreferenceSerialization),
+    ("Microsoft runtime version requirement", MicrosoftRuntimeVersionRequirement),
+    ("Microsoft terms acceptance round-trip", MicrosoftTermsAcceptanceRoundTrip),
+    ("Microsoft terms extraction", MicrosoftTermsExtraction),
     ("Laboratory process absolute executable blocked", LaboratoryAbsoluteExecutableBlocked)
 };
 
@@ -68,6 +71,58 @@ return failed==0?0:1;
 static string Display(string value)=>ResponseTextNormalizer.ForDisplay(value,new());
 static void Equal(string expected,string actual){if(!string.Equals(expected,actual,StringComparison.Ordinal))throw new InvalidOperationException($"expected <{expected}> actual <{actual}>");}
 static void True(bool value,string message){if(!value)throw new InvalidOperationException(message);}
+
+static void MicrosoftRuntimeVersionRequirement()
+{
+    True(MicrosoftRuntimeRequirement.IsCompatibleVersion(new Version(14,44,35211,0)),"A supported newer runtime was rejected");
+    True(MicrosoftRuntimeRequirement.IsCompatibleVersion(new Version(14,50,0,0)),"The current v14 runtime was rejected");
+    True(!MicrosoftRuntimeRequirement.IsCompatibleVersion(new Version(14,39,99999,0)),"An older runtime was accepted");
+    True(!MicrosoftRuntimeRequirement.IsCompatibleVersion(null),"An unversioned runtime was accepted");
+    var missingDirectory=Path.Combine(Path.GetTempPath(),"BrainBox-MissingRuntime-"+Guid.NewGuid().ToString("N"));
+    True(!MicrosoftRuntimeRequirement.IsCompatibleSystemRuntime(missingDirectory),"A missing system runtime was reported as installed");
+}
+
+static void MicrosoftTermsAcceptanceRoundTrip()
+{
+    var path=Path.Combine(Path.GetTempPath(),"BrainBox-Consent-"+Guid.NewGuid().ToString("N"),"terms.json");
+    try
+    {
+        True(!MicrosoftRuntimeTermsAcceptance.HasAccepted(path),"Consent should be absent before acceptance");
+        True(MicrosoftRuntimeTermsAcceptance.RecordAcceptance(path),"Consent record could not be saved");
+        True(MicrosoftRuntimeTermsAcceptance.HasAccepted(path),"Saved consent was not restored");
+        File.WriteAllText(path,"broken json");
+        True(!MicrosoftRuntimeTermsAcceptance.HasAccepted(path),"Corrupt consent must require acceptance again");
+    }
+    finally { try { Directory.Delete(Path.GetDirectoryName(path)!,true); } catch { } }
+}
+
+static void MicrosoftTermsExtraction()
+{
+    var source="""
+        Other license text.
+
+        Additional Conditions for this Windows binary build
+        ---------------------------------------------------
+        If you further distribute programs that include the Microsoft Distributable Code, you must require distributors and external end users to agree to terms that protect the Microsoft Distributable Code at least as much as Microsoft's own requirements.
+
+        Redistribution of the Windows binary build of the Python interpreter complies, provided that you do not alter notices.
+        These restrictions apply only to that code, not to Python itself or any programs running on the Python interpreter. Libraries are governed by other licenses as marked.
+
+        --------------------------------------------------------------------------
+        Following license text.
+        """;
+    var extracted=MicrosoftRuntimeTermsAcceptance.ExtractTerms(source);
+    True(extracted.Contains("external end users to agree to terms"),"User agreement condition was omitted");
+    True(extracted.Contains("These restrictions apply only"),"Scope and restrictions were omitted");
+    True(!extracted.Contains("Following license text"),"Unrelated license text was included");
+    var bundledLicense=Environment.GetEnvironmentVariable("BRAINBOX_TEST_CPYTHON_LICENSE");
+    if(!string.IsNullOrWhiteSpace(bundledLicense))
+    {
+        var actual=MicrosoftRuntimeTermsAcceptance.ExtractTerms(File.ReadAllText(bundledLicense));
+        True(actual.Contains("external end users to agree to terms"),"Bundled CPython end-user agreement condition was omitted");
+        True(actual.Contains("malicious, deceptive or")&&actual.Contains("unlawful programs."),"Bundled CPython restrictions were not all presented");
+    }
+}
 
 static void WhisperOutputStreams()
 {

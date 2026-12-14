@@ -13,6 +13,7 @@ foreach($file in 'VoiceRuntime\runtime\python.exe','VoiceRuntime\models\lira-v4-
 }
 dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -p:Version=0.3.1-beta -p:DebugType=None -o $OutputPath
 if($LASTEXITCODE -ne 0){throw 'Core publish failed.'}
+& (Join-Path $PSScriptRoot 'Prepare-NumPySystemRuntime.ps1') -RuntimeRoot (Join-Path $OutputPath 'VoiceRuntime\runtime')
 foreach($pattern in 'llama*.exe','llama*.dll','ggml*.dll','ggml*.exe','mtmd.dll','libomp.dll','LICENSE-LLVM-OPENMP*'){
     Get-ChildItem -LiteralPath $LlamaRuntimeSource -File -Filter $pattern | Copy-Item -Destination $OutputPath -Force
 }

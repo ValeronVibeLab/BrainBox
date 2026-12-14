@@ -10,13 +10,13 @@ In voice conversation, Stop response cancels only the current reply and returns 
 
 Настройки голоса: микрофон, динамики, скорость и пауза. Регулировка высоты удалена: модель её не поддерживает. «Голос» включает озвучку ответов; «Начать разговор» — диалог через микрофон. «Остановить ответ» отменяет генерацию и очередь речи.
 
-Local GGUF models are not bundled. OpenAI API requires your own OPENAI_API_KEY and Internet access; voice synthesis itself is local and offline. If Windows reports that the Microsoft Visual C++ Runtime is missing, install the official x64 package from Microsoft: https://aka.ms/vc14/vc_redist.x64.exe. The installer is not bundled with BrainBox.
+Local GGUF models are not bundled. OpenAI API requires your own OPENAI_API_KEY and Internet access; voice synthesis itself is local and offline. The Lira voice runtime requires Microsoft Visual C++ Redistributable x64 version 14.40 or newer. The installer is not bundled. Download it from Microsoft's official page: https://aka.ms/vc14/vc_redist.x64.exe. BrainBox checks for this dependency at startup and explains how to install it; text chat remains available if it is missing.
 
-The bundled CPython runtime contains Microsoft Distributable Code. Its additional Windows conditions are included in VoiceRuntime/runtime/LICENSE.txt and apply to that code.
+The bundled CPython runtime contains Microsoft Distributable Code. On first launch, BrainBox displays the additional Windows terms included in VoiceRuntime/runtime/LICENSE.txt. You must check the agreement box to continue. Acceptance is saved for the current Windows user; declining exits BrainBox. The full license remains in the package.
 
-Локальные GGUF и ключ API в комплект не входят. API требует Интернет, но синтез Лиры работает локально. Если Windows сообщит об отсутствии Microsoft Visual C++ Runtime, установите официальный x64-пакет Microsoft: https://aka.ms/vc14/vc_redist.x64.exe. Установщик не включён в BrainBox.
+Локальные GGUF и ключ API в комплект не входят. API требует Интернет, но синтез Лиры работает локально. Для голосового модуля требуется Microsoft Visual C++ Redistributable x64 версии 14.40 или новее. Установщик не включён. Загрузите его с официальной страницы Microsoft: https://aka.ms/vc14/vc_redist.x64.exe. BrainBox проверяет зависимость при запуске и объясняет, как её установить; текстовый чат остаётся доступен, если Runtime отсутствует.
 
-Автономный CPython содержит распространяемый код Microsoft. Дополнительные условия для Windows находятся в VoiceRuntime/runtime/LICENSE.txt и применяются к этому коду.
+Автономный CPython содержит распространяемый код Microsoft. При первом запуске BrainBox показывает дополнительные условия Windows из VoiceRuntime/runtime/LICENSE.txt. Для продолжения нужно поставить отметку о согласии. Решение сохраняется для текущего пользователя Windows; при отказе BrainBox закрывается. Полный текст лицензии остаётся в комплекте.
 
 User settings and chat history remain in %LOCALAPPDATA%\LunaLocalLlm and are shared between BrainBox builds. The voice requires an ASCII-compatible path for eSpeak on Windows; use an ASCII-only extraction path if Windows short paths are unavailable. This package is an internal beta candidate, not an already published release.
 

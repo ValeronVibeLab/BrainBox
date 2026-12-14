@@ -43,5 +43,7 @@ revision. The packaged Windows extension came from the official PyPI wheel,
 whose archive hash and exact extension hash are recorded in
 `THIRD_PARTY_NOTICES.md`.
 
-The model file is deliberately not included in this archive. Its current
-license and redistribution rights are not known; see `MODEL_CARD.md`.
+The Lira model and its source training audio corpus are deliberately not
+included in this archive. The model license and redistribution rights are not
+known; see `MODEL_CARD.md`. The release application package contains the ONNX
+model, but does not contain its training corpus.

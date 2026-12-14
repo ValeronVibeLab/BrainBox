@@ -1,0 +1,97 @@
+using System.Text;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using Brush = System.Windows.Media.Brush;
+
+namespace LunaLocalLlm;
+
+public partial class LaboratoryPanel : System.Windows.Controls.UserControl
+{
+    LaboratoryAgent? agent;LaboratoryWorkspace? workspace;int observedOperationCount;bool synchronizingModes;
+    public string ModelTitle { get; set; }="Не загружена";
+    public event Action<bool>? ToolsModeChanged;
+    public event Action<bool>? FullAccessChanged;
+
+    public LaboratoryPanel(){InitializeComponent();ApplyLanguage();}
+    public void ApplyLanguage()
+    {
+        DevelopmentTitle.Text=AppText.Pick("Разработка","Development");
+        ToolsModeToggle.Content=AppText.Pick("Режим разработки","Dev mode");
+        FullAccessToggle.Content=AppText.Pick("Полный доступ","Full access");
+        OpenProjectFolderButton.Content=AppText.Pick("▣  Открыть папку","▣  Open folder");
+        OpenProjectFolderButton.ToolTip=AppText.Pick("Открыть рабочую папку проекта разработки","Open development workspace folder");
+        ClearHistoryButton.Content=AppText.Pick("⌫  Очистить список","⌫  Clear list");
+        ClearHistoryButton.ToolTip=AppText.Pick("Скрыть ранее отображённые действия; сохранённый журнал не удаляется","Hide displayed entries; saved log is not deleted");
+        CopyMenuButton.Content=AppText.Pick("⧉  Копировать  ▾","⧉  Copy  ▾");
+        CopySelectedMenuItem.Header=AppText.Pick("Копировать выбранное действие","Copy selected action");
+        CopyLatestMenuItem.Header=AppText.Pick("Копировать действия последнего запроса","Copy latest request actions");
+        CopyLogMenuItem.Header=AppText.Pick("Копировать весь журнал","Copy entire log");
+        CopyReportMenuItem.Header=AppText.Pick("Копировать полный отчёт","Copy full report");
+        JournalTitleText.Text=AppText.Pick("Действия модели","Model actions");
+        DetailsTitleText.Text=AppText.Pick("Содержание действия","Action details");
+        if(JournalList.SelectedItem is LaboratoryOperation selected)OperationDetails.Text=FormatOperation(selected);
+        else OperationDetails.Text=AppText.Pick("Выберите действие в журнале, чтобы увидеть команду, параметры, результат и изменения.","Select an action in the log to inspect its command, parameters, result, and changes.");
+    }
+    public void Initialize(LaboratoryAgent laboratoryAgent)
+    {
+        if(agent!=null)return;agent=laboratoryAgent;workspace=agent.Workspace;JournalList.ItemsSource=workspace.Operations;workspace.Changed+=WorkspaceChanged;observedOperationCount=workspace.Operations.Count;
+        synchronizingModes=true;ToolsModeToggle.IsChecked=agent.Enabled;FullAccessToggle.IsChecked=agent.FullAccessEnabled;synchronizingModes=false;Refresh(true);
+    }
+    public void SetToolsActive(bool active)
+    {
+        var brush=(Brush)new BrushConverter().ConvertFromString(active?"#C4C2CE":"#2E2D38")!;JournalBorder.BorderBrush=DetailsBorder.BorderBrush=brush;DevelopmentTitle.Foreground=(Brush)new BrushConverter().ConvertFromString(active?"#FFE27A":"#8C8C8C")!;
+    }
+    void ToolsModeToggle_Changed(object sender,RoutedEventArgs e){if(synchronizingModes)return;ToolsModeChanged?.Invoke(ToolsModeToggle.IsChecked==true);}
+    void FullAccessToggle_Changed(object sender,RoutedEventArgs e){if(synchronizingModes)return;FullAccessChanged?.Invoke(FullAccessToggle.IsChecked==true);}
+    void WorkspaceChanged(object? sender,EventArgs e)=>Dispatcher.Invoke(()=>{var count=workspace?.Operations.Count??0;var appended=count>observedOperationCount;observedOperationCount=count;Refresh(appended);});
+    void UpdateHistoryWarning(){var warning=workspace?.HistoryWarning;HistoryWarningText.Text=warning??string.Empty;HistoryWarningBorder.Visibility=string.IsNullOrWhiteSpace(warning)?Visibility.Collapsed:Visibility.Visible;}
+    void CopyMenu_Click(object sender,RoutedEventArgs e){if(CopyMenuButton.ContextMenu is not { } menu)return;menu.PlacementTarget=CopyMenuButton;menu.IsOpen=true;}
+    void OpenProjectFolder_Click(object sender,RoutedEventArgs e)
+    {
+        if(workspace==null)return;
+        try{Process.Start(new ProcessStartInfo("explorer.exe",$"\"{workspace.RootPath}\""){UseShellExecute=true});}
+        catch(Exception error){LaboratoryDiagnostics.Log($"laboratory project folder open failed: {error}");}
+    }
+    void ClearDisplayedHistory_Click(object sender,RoutedEventArgs e)
+    {
+        if(workspace==null)return;
+        workspace.ClearDisplayedOperations();
+        JournalList.SelectedItem=null;
+        OperationDetails.Text=AppText.Pick("Список очищен только в текущем окне. Сохранённая история и файлы проекта не удалены.","List cleared in this window only. Saved history and project files are kept.");
+    }
+    void Refresh(bool followLatest=false)
+    {
+        if(workspace==null)return;UpdateHistoryWarning();JournalList.Items.Refresh();if(followLatest&&workspace.Operations.Count>0){var latest=workspace.Operations[^1];JournalList.SelectedItem=latest;JournalList.ScrollIntoView(latest);}
+    }
+    void JournalList_SelectionChanged(object sender,SelectionChangedEventArgs e)
+    {
+        if(JournalList.SelectedItem is not LaboratoryOperation operation)return;OperationDetails.Text=FormatOperation(operation);
+    }
+    static string FormatOperation(LaboratoryOperation operation)
+    {
+        var actor=(operation.Actor=="Модель"||operation.Actor=="Model")?AppText.DefaultModelLabel:operation.Actor;
+        var text=new StringBuilder()
+            .AppendLine($"#{operation.Sequence} | {operation.Time:dd.MM.yyyy HH:mm:ss}")
+            .AppendLine($"{AppText.Pick("Исполнитель","Actor")}: {actor}")
+            .AppendLine($"{AppText.Pick("Модель","Model")}: {operation.ModelName}")
+            .AppendLine($"{AppText.Pick("Статус","Status")}: {operation.Status}")
+            .AppendLine($"{AppText.Pick("Инструмент","Tool")}: {operation.Tool}")
+            .AppendLine($"{AppText.Pick("Цель","Target")}: {operation.Target}")
+            .AppendLine($"CorrelationId: {operation.CorrelationId}")
+            .AppendLine().AppendLine(AppText.Pick("Параметры:","Parameters:")).AppendLine(operation.Parameters)
+            .AppendLine().AppendLine(AppText.Pick("Результат:","Result:")).AppendLine(operation.Result);
+        if(operation.Before!=null)text.AppendLine().AppendLine(AppText.Pick("До:","Before:")).AppendLine(operation.Before);
+        if(operation.After!=null)text.AppendLine().AppendLine(AppText.Pick("После:","After:")).AppendLine(operation.After);
+        return text.ToString();
+    }
+    void CopySelectedOperation_Click(object sender,RoutedEventArgs e){if(JournalList.SelectedItem is LaboratoryOperation operation)Copy(FormatOperation(operation));}
+    void CopyLatestRequest_Click(object sender,RoutedEventArgs e){if(workspace!=null)Copy(string.Join(Environment.NewLine+Environment.NewLine,workspace.LatestRequestOperations().Select(FormatOperation)));}
+    void CopyLog_Click(object sender,RoutedEventArgs e){if(workspace!=null)Copy(string.Join(Environment.NewLine,workspace.Operations.Select(FormatOperation)));}
+    void CopyReport_Click(object sender,RoutedEventArgs e)
+    {
+        if(workspace==null)return;var report=$"# {AppText.Pick("BrainBox — отчёт разработки","BrainBox — development report")}\n\n{AppText.Pick("Проект","Project")}: {workspace.ProjectName}\n{AppText.Pick("Модель","Model")}: {ModelTitle}\n{AppText.Pick("Операций","Operations")}: {workspace.Operations.Count}\n\n## {AppText.Pick("Журнал действий","Action log")}\n\n{string.Join("\n\n---\n\n",workspace.Operations.Select(FormatOperation))}";Copy(report);
+    }
+    static void Copy(string text){if(!string.IsNullOrWhiteSpace(text))System.Windows.Clipboard.SetText(text);}
+}

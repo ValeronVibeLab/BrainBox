@@ -49,7 +49,9 @@ foreach ($relative in $patchedRelativePaths) {
     $matching = @($lines | Where-Object { $_.StartsWith($relative + ',', [StringComparison]::Ordinal) })
     if ($matching.Count -ne 1) { throw "NumPy RECORD must contain exactly one entry for $relative." }
     $data = [IO.File]::ReadAllBytes($target)
-    $digest = [Convert]::ToBase64String([Security.Cryptography.SHA256]::HashData($data)).TrimEnd('=').Replace('+','-').Replace('/','_')
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = [Convert]::ToBase64String($sha.ComputeHash($data)).TrimEnd('=').Replace('+','-').Replace('/','_') }
+    finally { $sha.Dispose() }
     $updated = "$relative,sha256=$digest,$($data.Length)"
     $index = [Array]::IndexOf($lines, $matching[0])
     $lines[$index] = $updated

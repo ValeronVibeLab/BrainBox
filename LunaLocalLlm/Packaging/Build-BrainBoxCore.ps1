@@ -1,18 +1,55 @@
 param(
     [string]$OutputPath = (Join-Path $PSScriptRoot '..\artifacts\BrainBox-Core-0.3.1-beta-win-x64'),
-    [string]$LlamaRuntimeSource = (Join-Path $PSScriptRoot '..\bin\Release\net10.0-windows')
+    [string]$LlamaRuntimeSource = (Join-Path $PSScriptRoot '..\bin\Release\net10.0-windows'),
+    [string]$VoiceRuntimeSource = (Join-Path $PSScriptRoot '..\VoiceRuntime'),
+    [string]$WhisperRuntimeSource = (Join-Path $PSScriptRoot '..\WhisperRuntime')
 )
 $ErrorActionPreference='Stop'
 $projectRoot=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if(Test-Path -LiteralPath $OutputPath){throw 'Choose a new output directory; an existing build is never deleted automatically.'}
+foreach($source in @($LlamaRuntimeSource,$VoiceRuntimeSource,$WhisperRuntimeSource)){
+    if(-not(Test-Path -LiteralPath $source -PathType Container)){throw "Runtime source directory does not exist: $source"}
+}
+$LlamaRuntimeSource=(Resolve-Path -LiteralPath $LlamaRuntimeSource).Path
+$VoiceRuntimeSource=(Resolve-Path -LiteralPath $VoiceRuntimeSource).Path
+$WhisperRuntimeSource=(Resolve-Path -LiteralPath $WhisperRuntimeSource).Path
 foreach($file in 'llama-server.exe','llama-fit-params.exe'){
     if(-not(Test-Path -LiteralPath (Join-Path $LlamaRuntimeSource $file))){throw "Missing llama.cpp component: $file"}
 }
-foreach($file in 'VoiceRuntime\runtime\python.exe','VoiceRuntime\models\lira-v4-70000.onnx','VoiceRuntime\models\lira-v4-70000.onnx.json','WhisperRuntime\Release\whisper-cli.exe','WhisperRuntime\ggml-base.bin'){
-    if(-not(Test-Path -LiteralPath (Join-Path $projectRoot $file))){throw "Missing voice component: $file"}
+foreach($file in 'runtime\python.exe','models\lira-v4-70000.onnx','models\lira-v4-70000.onnx.json','server.py'){
+    if(-not(Test-Path -LiteralPath (Join-Path $VoiceRuntimeSource $file))){throw "Missing voice component: $file in $VoiceRuntimeSource"}
 }
+foreach($file in 'Release\whisper-cli.exe','ggml-base.bin'){
+    if(-not(Test-Path -LiteralPath (Join-Path $WhisperRuntimeSource $file))){throw "Missing Whisper component: $file in $WhisperRuntimeSource"}
+}
+if(-not(Get-ChildItem -LiteralPath $LlamaRuntimeSource -File -Filter 'llama-server-impl.dll')){throw 'The llama-server implementation DLL is missing.'}
+if(-not(Get-ChildItem -LiteralPath $LlamaRuntimeSource -File -Filter 'ggml-cpu-*.dll')){throw 'The llama.cpp CPU backend DLLs are missing.'}
+$llamaVersion=& (Join-Path $LlamaRuntimeSource 'llama-server.exe') --version 2>&1
+if($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($llamaVersion -join ' '))){throw "llama-server compatibility check failed: $llamaVersion"}
+$numpyMeta=Get-ChildItem -LiteralPath (Join-Path $VoiceRuntimeSource 'runtime\Lib\site-packages') -Directory -Filter 'numpy-*.dist-info' | Select-Object -First 1
+if(-not $numpyMeta -or -not(Select-String -LiteralPath (Join-Path $numpyMeta.FullName 'METADATA') -SimpleMatch 'Version: 2.5.4' -Quiet)){throw 'Voice runtime is incompatible: expected NumPy 2.5.4.'}
+$runtimePython=Join-Path $VoiceRuntimeSource 'runtime\python.exe'
+$runtimeVersion=& $runtimePython --version 2>&1
+if($LASTEXITCODE -ne 0 -or $runtimeVersion -notmatch 'Python 3\.14\.') {throw "Unexpected voice Python runtime: $runtimeVersion"}
+$voiceProbe=& $runtimePython -c "import numpy, onnxruntime; print('numpy='+numpy.__version__); print('onnxruntime='+onnxruntime.__version__)" 2>&1
+if($LASTEXITCODE -ne 0 -or ($voiceProbe -join ' ') -notmatch 'numpy=2\.5\.4'){throw "Voice runtime compatibility check failed: $voiceProbe"}
+$whisperExe=Join-Path $WhisperRuntimeSource 'Release\whisper-cli.exe'
+$whisperProbe=& $whisperExe --help 2>&1
+if($LASTEXITCODE -ne 0 -and -not($whisperProbe -join ' ' -match 'usage|help|model')){throw "Whisper runtime compatibility check failed: $whisperProbe"}
+$dotnetRoot=Split-Path (Get-Command dotnet).Source -Parent
+foreach($file in 'LICENSE.txt','ThirdPartyNotices.txt'){
+    if(-not(Test-Path -LiteralPath (Join-Path $dotnetRoot $file))){throw "Missing .NET notice source: $file"}
+}
+$OutputPath=[IO.Path]::GetFullPath($OutputPath)
+New-Item -ItemType Directory -Force -Path (Split-Path $OutputPath -Parent) | Out-Null
 dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -p:Version=0.3.1-beta -p:DebugType=None -o $OutputPath
 if($LASTEXITCODE -ne 0){throw 'Core publish failed.'}
+foreach($entry in @(@{Source='server.py';Target='VoiceRuntime\server.py'},@{Source='runtime';Target='VoiceRuntime\runtime'},@{Source='models';Target='VoiceRuntime\models'},@{Source='Release';Target='WhisperRuntime\Release'},@{Source='ggml-base.bin';Target='WhisperRuntime\ggml-base.bin'})){
+    $destination=Join-Path $OutputPath $entry.Target
+    New-Item -ItemType Directory -Force -Path (Split-Path $destination -Parent) | Out-Null
+    if(Test-Path -LiteralPath $destination){throw "Publish unexpectedly created runtime destination: $($entry.Target)"}
+    Copy-Item -LiteralPath (Join-Path $(if($entry.Target.StartsWith('VoiceRuntime')){$VoiceRuntimeSource}else{$WhisperRuntimeSource}) $entry.Source) -Destination $destination -Recurse
+}
 & (Join-Path $PSScriptRoot 'Prepare-NumPySystemRuntime.ps1') -RuntimeRoot (Join-Path $OutputPath 'VoiceRuntime\runtime')
 foreach($pattern in 'llama*.exe','llama*.dll','ggml*.dll','ggml*.exe','mtmd.dll','libomp.dll','LICENSE-LLVM-OPENMP*'){
     Get-ChildItem -LiteralPath $LlamaRuntimeSource -File -Filter $pattern | Copy-Item -Destination $OutputPath -Force

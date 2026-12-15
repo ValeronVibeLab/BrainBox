@@ -19,6 +19,23 @@ BrainBox Core — автономная Windows-редакция BrainBox для 
 .\Packaging\Build-BrainBoxCore.ps1
 ```
 
+Для чистого Git worktree используйте те же исходники и укажите локальные
+runtime-каталоги, исключённые из Git:
+
+```powershell
+.\Packaging\Build-BrainBoxCore.ps1 `
+  -LlamaRuntimeSource 'C:\path\to\llama-runtime' `
+  -VoiceRuntimeSource 'C:\path\to\VoiceRuntime' `
+  -WhisperRuntimeSource 'C:\path\to\WhisperRuntime' `
+  -OutputPath 'C:\path\to\new-candidate'
+```
+
+Скрипт проверяет обязательные файлы и библиотеки, запускает проверки версий
+llama-server, Python/NumPy/ONNX Runtime и Whisper, затем копирует компоненты
+в пакет. Исходные runtime-каталоги не изменяются; NumPy runtime patch
+применяется только к копии в output. Успешная сборка содержит `BUILD-INFO.txt`
+с commit, чистотой рабочего дерева и временем сборки.
+
 Скрипт публикует self-contained `win-x64`-версию в
 `artifacts\BrainBox-Core-win-x64`. Для подготовки runtime он использует
 проверенный набор llama.cpp из текущей рабочей Release-папки; альтернативный

@@ -42,7 +42,7 @@ foreach($file in 'LICENSE.txt','ThirdPartyNotices.txt'){
 }
 $OutputPath=[IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Force -Path (Split-Path $OutputPath -Parent) | Out-Null
-dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -p:Version=0.3.1-beta -p:DebugType=None -p:ExcludeVoiceRuntime=true -p:ExcludeWhisperRuntime=true -o $OutputPath
+dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -p:Version=0.3.1-beta -p:DebugType=None -p:ExcludeVoiceRuntime=true -p:ExcludeWhisperRuntime=true -p:ExcludeLlamaRuntime=true -o $OutputPath
 if($LASTEXITCODE -ne 0){throw 'Core publish failed.'}
 foreach($entry in @(@{Source='server.py';Target='VoiceRuntime\server.py'},@{Source='runtime';Target='VoiceRuntime\runtime'},@{Source='models';Target='VoiceRuntime\models'},@{Source='Release';Target='WhisperRuntime\Release'},@{Source='ggml-base.bin';Target='WhisperRuntime\ggml-base.bin'})){
     $destination=Join-Path $OutputPath $entry.Target

@@ -42,7 +42,7 @@
 
   <!-- Native inference runtime must accompany ordinary publish as well as packaged builds. -->
   <ItemGroup>
-    <Content Include="bin\Release\net10.0-windows\llama*.exe;bin\Release\net10.0-windows\llama*.dll;bin\Release\net10.0-windows\ggml*.dll;bin\Release\net10.0-windows\mtmd.dll;bin\Release\net10.0-windows\libomp.dll;bin\Release\net10.0-windows\LICENSE-LLVM-OPENMP*">
+    <Content Include="bin\Release\net10.0-windows\llama*.exe;bin\Release\net10.0-windows\llama*.dll;bin\Release\net10.0-windows\ggml*.dll;bin\Release\net10.0-windows\mtmd.dll;bin\Release\net10.0-windows\libomp.dll;bin\Release\net10.0-windows\LICENSE-LLVM-OPENMP*" Condition="'$(ExcludeLlamaRuntime)' != 'true'">
       <Link>%(Filename)%(Extension)</Link>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>

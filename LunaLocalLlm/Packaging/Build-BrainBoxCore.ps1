@@ -29,9 +29,9 @@ if($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($llamaVersion -join ' '
 $numpyMeta=Get-ChildItem -LiteralPath (Join-Path $VoiceRuntimeSource 'runtime\Lib\site-packages') -Directory -Filter 'numpy-*.dist-info' | Select-Object -First 1
 if(-not $numpyMeta -or -not(Select-String -LiteralPath (Join-Path $numpyMeta.FullName 'METADATA') -SimpleMatch 'Version: 2.5.4' -Quiet)){throw 'Voice runtime is incompatible: expected NumPy 2.5.4.'}
 $runtimePython=Join-Path $VoiceRuntimeSource 'runtime\python.exe'
-$runtimeVersion=& $runtimePython --version 2>&1
+$runtimeVersion=& $runtimePython -I --version 2>&1
 if($LASTEXITCODE -ne 0 -or $runtimeVersion -notmatch 'Python 3\.14\.') {throw "Unexpected voice Python runtime: $runtimeVersion"}
-$voiceProbe=& $runtimePython -c "import numpy, onnxruntime; print('numpy='+numpy.__version__); print('onnxruntime='+onnxruntime.__version__)" 2>&1
+$voiceProbe=& $runtimePython -I -c "import numpy, onnxruntime; print('numpy='+numpy.__version__); print('onnxruntime='+onnxruntime.__version__)" 2>&1
 if($LASTEXITCODE -ne 0 -or ($voiceProbe -join ' ') -notmatch 'numpy=2\.5\.4'){throw "Voice runtime compatibility check failed: $voiceProbe"}
 $whisperExe=Join-Path $WhisperRuntimeSource 'Release\whisper-cli.exe'
 $whisperProbe=& $whisperExe --help 2>&1

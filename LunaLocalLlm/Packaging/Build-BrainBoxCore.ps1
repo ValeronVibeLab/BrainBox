@@ -42,13 +42,18 @@ foreach($file in 'LICENSE.txt','ThirdPartyNotices.txt'){
 }
 $OutputPath=[IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Force -Path (Split-Path $OutputPath -Parent) | Out-Null
-dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -p:Version=0.3.1-beta -p:DebugType=None -o $OutputPath
+dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -p:Version=0.3.1-beta -p:DebugType=None -p:ExcludeVoiceRuntime=true -p:ExcludeWhisperRuntime=true -o $OutputPath
 if($LASTEXITCODE -ne 0){throw 'Core publish failed.'}
 foreach($entry in @(@{Source='server.py';Target='VoiceRuntime\server.py'},@{Source='runtime';Target='VoiceRuntime\runtime'},@{Source='models';Target='VoiceRuntime\models'},@{Source='Release';Target='WhisperRuntime\Release'},@{Source='ggml-base.bin';Target='WhisperRuntime\ggml-base.bin'})){
     $destination=Join-Path $OutputPath $entry.Target
     New-Item -ItemType Directory -Force -Path (Split-Path $destination -Parent) | Out-Null
     if(Test-Path -LiteralPath $destination){throw "Publish unexpectedly created runtime destination: $($entry.Target)"}
-    Copy-Item -LiteralPath (Join-Path $(if($entry.Target.StartsWith('VoiceRuntime')){$VoiceRuntimeSource}else{$WhisperRuntimeSource}) $entry.Source) -Destination $destination -Recurse
+    $sourceRoot=if($entry.Target.StartsWith('VoiceRuntime')){$VoiceRuntimeSource}else{$WhisperRuntimeSource}
+    $sourcePath=Join-Path $sourceRoot $entry.Source
+    if((Get-Item -LiteralPath $sourcePath).PSIsContainer){
+        New-Item -ItemType Directory -Force -Path $destination | Out-Null
+        Get-ChildItem -LiteralPath $sourcePath -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $destination -Recurse -Force }
+    }else{Copy-Item -LiteralPath $sourcePath -Destination $destination -Force}
 }
 & (Join-Path $PSScriptRoot 'Prepare-NumPySystemRuntime.ps1') -RuntimeRoot (Join-Path $OutputPath 'VoiceRuntime\runtime')
 foreach($pattern in 'llama*.exe','llama*.dll','ggml*.dll','ggml*.exe','mtmd.dll','libomp.dll','LICENSE-LLVM-OPENMP*'){

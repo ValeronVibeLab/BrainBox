@@ -31,8 +31,8 @@
     <Content Include="Assets\Fonts\SourceSans3-LICENSE.txt"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="Assets\BrainBoxIcon.ico"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="Assets\BrainBoxIcon.png"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="VoiceRuntime\**" Exclude="VoiceRuntime\**\__pycache__\**"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="WhisperRuntime\**"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="VoiceRuntime\**" Exclude="VoiceRuntime\**\__pycache__\**" Condition="'$(ExcludeVoiceRuntime)' != 'true'"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="WhisperRuntime\**" Condition="'$(ExcludeWhisperRuntime)' != 'true'"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <PackageReference Include="Emoji.Wpf" Version="0.3.4" />
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>

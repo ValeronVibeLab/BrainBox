@@ -110,8 +110,9 @@ catch(System.Text.Json.JsonException parseError)
 }
 
 Check(LaboratoryGenerationBudget.Calculate(132_096,8_000)==32_768,"Development mode must use the preferred 32768-token ceiling when the context allows it.");
-Check(LaboratoryGenerationBudget.Calculate(8_192,7_900)==1,"Development mode must not request output beyond the remaining context budget.");
-Check(LaboratoryGenerationBudget.Calculate(40_000,10_000)==28_976,"Development mode must preserve its context reserve.");
+Check(LaboratoryGenerationBudget.Calculate(8_192,7_900)==5_193,"Development mode must estimate JSON input at roughly four characters per token.");
+Check(LaboratoryGenerationBudget.Calculate(40_000,10_000)==32_768,"Development mode must preserve its context reserve and preferred ceiling.");
+Check(LaboratoryGenerationBudget.Calculate(1_024,8_000)==0,"Exhausted context must not request one output token.");
 
 var supplementsQueue=new LaboratorySupplementQueue();
 Check(!supplementsQueue.HasPending,"A new task must not receive additions from a previous task.");

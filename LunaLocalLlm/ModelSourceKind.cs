@@ -8,4 +8,7 @@ internal static class ModelSourceKind
     public static string Normalize(string? value)=>string.Equals(value,OpenAiApi,StringComparison.OrdinalIgnoreCase)?OpenAiApi:LocalGguf;
 }
 
-internal sealed record ModelSourceOption(string Id,string Title);
+internal sealed record ModelSourceOption(string Id,string Title)
+{
+    public override string ToString()=>Title;
+}

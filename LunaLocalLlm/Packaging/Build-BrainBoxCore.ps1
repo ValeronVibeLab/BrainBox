@@ -40,3 +40,9 @@ foreach($pattern in 'TtsRuntime','torch','torchgen'){
     if(Get-ChildItem -LiteralPath $OutputPath -Recurse -Directory -Filter $pattern){throw "Unwanted legacy runtime: $pattern"}
 }
 Write-Host "BrainBox Core 0.3.1-beta ready: $OutputPath"
+$gitRoot=(& git -C $projectRoot rev-parse --show-toplevel 2>$null)
+if($LASTEXITCODE -eq 0 -and $gitRoot){
+    $commit=(& git -C $gitRoot rev-parse HEAD).Trim()
+    $dirty=(& git -C $gitRoot status --porcelain).Length -gt 0
+    @("Commit: $commit","Working tree dirty: $dirty","Built UTC: $([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))") | Set-Content -LiteralPath (Join-Path $OutputPath 'BUILD-INFO.txt') -Encoding utf8
+}

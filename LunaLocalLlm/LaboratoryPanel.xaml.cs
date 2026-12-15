@@ -13,11 +13,18 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public string ModelTitle { get; set; }="Не загружена";
     public event Action<bool>? ToolsModeChanged;
     public event Action<bool>? FullAccessChanged;
+    public event Action<string>? WorkspacePathChanged;
+    public event Action<bool>? WorkspaceRestrictionChanged;
+    public event Action? StopTaskRequested;
 
     public LaboratoryPanel(){InitializeComponent();ApplyLanguage();}
     public void ApplyLanguage()
     {
         DevelopmentTitle.Text=AppText.Pick("Разработка","Development");
+        WorkspaceLabel.Text=AppText.Pick("Рабочая папка","Workspace folder");
+        ChooseWorkspaceButton.Content=AppText.Pick("Обзор…","Browse…");
+        StopTaskButton.Content=AppText.Pick("■  Остановить задачу","■  Stop task");
+        RestrictWorkspaceCheckBox.Content=AppText.Pick("Ограничить рабочей папкой","Restrict to workspace");
         ToolsModeToggle.Content=AppText.Pick("Режим разработки","Dev mode");
         FullAccessToggle.Content=AppText.Pick("Полный доступ","Full access");
         OpenProjectFolderButton.Content=AppText.Pick("▣  Открыть папку","▣  Open folder");
@@ -37,7 +44,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public void Initialize(LaboratoryAgent laboratoryAgent)
     {
         if(agent!=null)return;agent=laboratoryAgent;workspace=agent.Workspace;JournalList.ItemsSource=workspace.Operations;workspace.Changed+=WorkspaceChanged;observedOperationCount=workspace.Operations.Count;
-        synchronizingModes=true;ToolsModeToggle.IsChecked=agent.Enabled;FullAccessToggle.IsChecked=agent.FullAccessEnabled;synchronizingModes=false;Refresh(true);
+        synchronizingModes=true;ToolsModeToggle.IsChecked=agent.Enabled;FullAccessToggle.IsChecked=agent.FullAccessEnabled;WorkspacePathBox.Text=workspace.RootPath;RestrictWorkspaceCheckBox.IsChecked=workspace.RestrictToWorkspace;synchronizingModes=false;Refresh(true);
     }
     public void SetToolsActive(bool active)
     {
@@ -45,6 +52,13 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     }
     void ToolsModeToggle_Changed(object sender,RoutedEventArgs e){if(synchronizingModes)return;ToolsModeChanged?.Invoke(ToolsModeToggle.IsChecked==true);}
     void FullAccessToggle_Changed(object sender,RoutedEventArgs e){if(synchronizingModes)return;FullAccessChanged?.Invoke(FullAccessToggle.IsChecked==true);}
+    void RestrictionChanged(object sender,RoutedEventArgs e){if(synchronizingModes)return;WorkspaceRestrictionChanged?.Invoke(RestrictWorkspaceCheckBox.IsChecked==true);}
+    void StopTask_Click(object sender,RoutedEventArgs e)=>StopTaskRequested?.Invoke();
+    void ChooseWorkspace_Click(object sender,RoutedEventArgs e)
+    {
+        using var dialog=new System.Windows.Forms.FolderBrowserDialog{Description=AppText.Pick("Выберите папку разработки","Choose development workspace")};
+        if(dialog.ShowDialog()==System.Windows.Forms.DialogResult.OK){WorkspacePathBox.Text=dialog.SelectedPath;WorkspacePathChanged?.Invoke(dialog.SelectedPath);}
+    }
     void WorkspaceChanged(object? sender,EventArgs e)=>Dispatcher.Invoke(()=>{var count=workspace?.Operations.Count??0;var appended=count>observedOperationCount;observedOperationCount=count;Refresh(appended);});
     void UpdateHistoryWarning(){var warning=workspace?.HistoryWarning;HistoryWarningText.Text=warning??string.Empty;HistoryWarningBorder.Visibility=string.IsNullOrWhiteSpace(warning)?Visibility.Collapsed:Visibility.Visible;}
     void CopyMenu_Click(object sender,RoutedEventArgs e){if(CopyMenuButton.ContextMenu is not { } menu)return;menu.PlacementTarget=CopyMenuButton;menu.IsOpen=true;}

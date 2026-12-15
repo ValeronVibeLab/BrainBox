@@ -15,7 +15,7 @@ public sealed class LaboratoryTaskGuard
 {
     static readonly HashSet<string> MutatingTools=new(StringComparer.OrdinalIgnoreCase)
     {
-        "write_file","replace_text","replace_file","delete_file","move_file","create_directory"
+        "write_file","replace_text","replace_file","apply_patch","copy_path","move_path","delete_directory","delete_file","move_file","create_directory"
     };
 
     static readonly Regex MutationRequest=new(

@@ -7,9 +7,12 @@ public static class LaboratoryGenerationBudget
 
     public static int Calculate(int contextSize,int serializedRequestCharacters)
     {
-        // One character per token is deliberately conservative.  It keeps a
-        // development request inside the context even for unusual tokenizers.
-        var available=(long)contextSize-ContextReserve-Math.Max(0,serializedRequestCharacters);
-        return (int)Math.Clamp(available,1,PreferredMaxTokens);
+        // JSON characters are not tokens.  Treating every character as one
+        // token reduced the budget to 1 for normal tool schemas at ctx=8192.
+        // A conservative 4 chars/token estimate leaves room for generation;
+        // the server still enforces the real context limit.
+        var estimatedInputTokens=(Math.Max(0,serializedRequestCharacters)+3)/4;
+        var available=(long)contextSize-ContextReserve-estimatedInputTokens;
+        return (int)Math.Clamp(available,0,PreferredMaxTokens);
     }
 }

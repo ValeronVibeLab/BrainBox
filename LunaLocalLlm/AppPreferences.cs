@@ -12,6 +12,8 @@ public sealed class AppPreferences
     public bool VoiceEnabled { get; set; } = true;
     public bool LaboratoryToolsEnabled { get; set; } = true;
     public bool LaboratoryFullAccessEnabled { get; set; }
+    public bool LaboratoryRestrictToWorkspace { get; set; } = true;
+    public string? DevelopmentWorkspacePath { get; set; }
     public string Language { get; set; } = "ru";
     public ResponseProcessingPreferences ResponseProcessing { get; set; } = new();
 

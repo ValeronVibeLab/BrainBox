@@ -57,7 +57,21 @@ var tests = new (string Name, Action Body)[]
     ("Microsoft terms acceptance round-trip", MicrosoftTermsAcceptanceRoundTrip),
     ("Microsoft terms extraction", MicrosoftTermsExtraction),
     ("Laboratory process absolute executable blocked", LaboratoryAbsoluteExecutableBlocked)
+    ,("Laboratory expanded files and paths", LaboratoryExpandedFiles)
+    ,("Laboratory shell and background", LaboratoryShellBackground)
+    ,("Laboratory PowerShell and environment", LaboratoryPowerShellEnvironment)
+    ,("Laboratory workspace restriction combinations", LaboratoryWorkspaceRestrictionCombinations)
+    ,("Laboratory development toolchains", LaboratoryDevelopmentToolchains)
+    ,("Laboratory refreshed PATH tools", LaboratoryRefreshedPathTools)
+    ,("Laboratory complete process output", LaboratoryCompleteProcessOutput)
+    ,("Laboratory environment passport", LaboratoryEnvironmentPassportTest)
+    ,("Laboratory progress warning", LaboratoryProgressWarning)
+    ,("Laboratory process access combinations", LaboratoryProcessAccessCombinations)
+    ,("Laboratory tool help and Python environment", LaboratoryToolHelpAndPythonEnvironment)
 };
+
+if(Environment.GetEnvironmentVariable("BRAINBOX_INTEGRATION_TESTS")=="1")
+    tests=[..tests,("Laboratory autonomous environment integration",LaboratoryAutonomousEnvironmentIntegration)];
 
 var failed=0;
 foreach(var test in tests)
@@ -254,6 +268,199 @@ static LaboratoryToolResult Run(LaboratoryProcessRunner runner,string json,Cance
 static void WithProcessRunner(Action<LaboratoryProcessRunner,string> test)
 {
     var root=Path.Combine(Path.GetTempPath(),"BrainBox-ProcessTests-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);try{test(new LaboratoryProcessRunner(root),root);}finally{try{Directory.Delete(root,true);}catch{}}
+}
+
+static void LaboratoryExpandedFiles()
+{
+    WithLaboratory((root,history)=>
+    {
+        var workspace=new LaboratoryWorkspace(root,history);
+        System.Text.Json.JsonElement Args(string json)=>System.Text.Json.JsonDocument.Parse(json).RootElement.Clone();
+        True(!workspace.Execute("write_file",Args("{\"path\":\"a.txt\",\"content\":\"alpha\\nbeta\"}")).IsError,"write failed");
+        True(workspace.Execute("read_lines",Args("{\"path\":\"a.txt\",\"start_line\":2}")).Text.Contains("beta"),"range read failed");
+        True(!workspace.Execute("copy_path",Args("{\"source_path\":\"a.txt\",\"destination_path\":\"b.txt\"}")).IsError,"copy failed");
+        True(!workspace.Execute("apply_patch",Args("{\"path\":\"b.txt\",\"old_text\":\"beta\",\"new_text\":\"gamma\"}")).IsError,"patch failed");
+        True(workspace.Execute("compare_files",Args("{\"left_path\":\"a.txt\",\"right_path\":\"b.txt\"}")).Text.Contains("gamma"),"compare failed");
+        True(!workspace.Execute("move_path",Args("{\"source_path\":\"b.txt\",\"destination_path\":\"c.txt\"}")).IsError,"move failed");
+        True(workspace.Execute("read_file",Args("{\"path\":\"c.txt\"}")).Text.Contains("gamma"),"moved content missing");
+    });
+}
+
+static void LaboratoryShellBackground()
+{
+    WithProcessRunner((runner,root)=>
+    {
+        using var shell=System.Text.Json.JsonDocument.Parse("{\"executable\":\"cmd.exe\",\"arguments\":[\"/d\",\"/s\",\"/c\",\"echo ready | findstr ready\"],\"timeout_seconds\":5}");
+        var result=runner.RunAsync(shell.RootElement,null,CancellationToken.None,true,false).GetAwaiter().GetResult();
+        True(!result.IsError&&result.Text.Contains("ready"),"shell pipeline failed");
+        using var background=System.Text.Json.JsonDocument.Parse("{\"executable\":\"cmd.exe\",\"arguments\":[\"/d\",\"/s\",\"/c\",\"ping -n 20 127.0.0.1 >nul\"],\"background\":true}");
+        var started=runner.RunAsync(background.RootElement,null,CancellationToken.None,true,false).GetAwaiter().GetResult();
+        True(started.Status=="Running","background did not start");
+        var pid=int.Parse(started.Text.Split("pid=")[1]);using var control=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{pid}));
+        True(runner.Status(control.RootElement).Text.Contains("Running"),"background status missing");
+        True(!runner.Output(control.RootElement).IsError,"background output unavailable");
+        True(!runner.StopAsync(control.RootElement).GetAwaiter().GetResult().IsError,"background stop failed");
+    });
+}
+
+static void LaboratoryPowerShellEnvironment()
+{
+    WithProcessRunner((runner,root)=>
+    {
+        var payload=new {executable="powershell.exe",arguments=new[]{"-NoProfile","-Command","$input | ForEach-Object { $_ + ':' + $env:BRAINBOX_TEST_VALUE }"},stdin="hello\n",environment=new Dictionary<string,string>{{"BRAINBOX_TEST_VALUE","ready"}},timeout_seconds=15};
+        using var args=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(payload));
+        var result=runner.RunAsync(args.RootElement,null,CancellationToken.None,true,false).GetAwaiter().GetResult();
+        True(!result.IsError&&result.Text.Contains("hello:ready"),"PowerShell stdin/environment failed: "+result.Text);
+    });
+}
+
+static void LaboratoryWorkspaceRestrictionCombinations()
+{
+    WithLaboratory((root,history)=>
+    {
+        var workspace=new LaboratoryWorkspace(root,history);var outside=Path.Combine(Path.GetDirectoryName(root)!,"outside.txt");
+        using var args=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{path=outside,content="test"}));
+        foreach(var fullAccess in new[]{false,true})
+        {
+            workspace.RestrictToWorkspace=true;True(workspace.Execute("write_file",args.RootElement).IsError,"restricted absolute path allowed");
+            workspace.RestrictToWorkspace=false;
+            if(!File.Exists(outside))True(!workspace.Execute("write_file",args.RootElement).IsError,"unrestricted absolute path blocked");
+            True(File.ReadAllText(outside)=="test","outside content wrong");
+        }
+    });
+}
+
+static void LaboratoryDevelopmentToolchains()
+{
+    WithProcessRunner((runner,root)=>
+    {
+        foreach(var (executable,arguments,expected) in new[]{
+            ("python",new[]{"-c","print('python-ready')"},"python-ready"),
+            ("node",new[]{"-e","console.log('node-ready')"},"node-ready"),
+            ("dotnet",new[]{"--version"},".")})
+        {
+            using var json=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{executable,arguments,timeout_seconds=30}));
+            var result=runner.RunAsync(json.RootElement,null,CancellationToken.None,true,false).GetAwaiter().GetResult();
+            True(!result.IsError&&result.Text.Contains(expected),$"{executable} failed: {result.Text}");
+        }
+    });
+}
+
+static void LaboratoryRefreshedPathTools()
+{
+    WithProcessRunner((runner,root)=>
+    {
+        foreach(var executable in new[]{"uv","node","npm","pip","git","curl","dotnet"})
+        {
+            var args=executable=="curl"?new[]{"--version"}:new[]{"--version"};
+            using var json=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{executable,arguments=args,timeout_seconds=30}));
+            var result=runner.RunAsync(json.RootElement,null,CancellationToken.None,true,false).GetAwaiter().GetResult();
+            True(!result.IsError,$"{executable} unavailable through laboratory: {result.Text}");
+        }
+    });
+}
+
+static void LaboratoryCompleteProcessOutput()
+{
+    WithProcessRunner((runner,root)=>
+    {
+        using var request=System.Text.Json.JsonDocument.Parse("""{"executable":"python","arguments":["-c","print('BEGIN'); print('x' * 100000); print('END')"],"timeout_seconds":30}""");
+        var result=runner.RunAsync(request.RootElement,null,CancellationToken.None,true,false).GetAwaiter().GetResult();
+        True(!result.IsError,"long process failed");
+        var line=result.Text.Split('\n').First(x=>x.StartsWith("STDOUT_FILE: "));
+        var path=line["STDOUT_FILE: ".Length..].Trim();
+        True(File.Exists(path),"full output file missing");
+        var full=File.ReadAllText(path);
+        True(full.StartsWith("BEGIN")&&full.Contains("END")&&full.Length>100000,"full output was truncated");
+        True(result.Text.Contains("middle omitted")&&result.Text.Contains("END"),"preview lost end of output");
+        File.Delete(path);
+        var errorLine=result.Text.Split('\n').First(x=>x.StartsWith("STDERR_FILE: "));
+        File.Delete(errorLine["STDERR_FILE: ".Length..].Trim());
+    });
+}
+
+static void LaboratoryEnvironmentPassportTest()
+{
+    var passport=LaboratoryEnvironmentPassport.CreateAsync(CancellationToken.None).GetAwaiter().GetResult();
+    True(passport.Text.Contains("python:")&&passport.Text.Contains("uv:")&&passport.Text.Contains("cmd:"),"environment inventory incomplete");
+    True(passport.Text.Contains("Python 3.12")||passport.Text.Contains("3.12"),"managed Python not listed");
+}
+
+static void LaboratoryProgressWarning()
+{
+    var monitor=new LaboratoryActionMonitor();
+    True(monitor.Observe("run_process","attempt A","ERROR: build failed",true)==null,"first failure warned");
+    True(monitor.Observe("process_status","pid 1","STATUS: Running",false)==null,"polling warned");
+    True(monitor.Observe("run_process","attempt B","ERROR: build failed",true)==null,"second failure warned");
+    True(monitor.Observe("run_process","attempt C","ERROR: build failed",true)!=null,"repeat failure not detected");
+    True(monitor.Observe("write_file","file A","OK",false)==null,"success warned");
+    True(monitor.Observe("run_process","attempt D","ERROR: build failed",true)==null,"progress did not reset warning");
+}
+
+static void LaboratoryProcessAccessCombinations()
+{
+    WithProcessRunner((runner,root)=>
+    {
+        using var request=System.Text.Json.JsonDocument.Parse("""{"executable":"cmd.exe","arguments":["/d","/c","echo access-ready"],"timeout_seconds":10}""");
+        foreach(var restricted in new[]{true,false})
+        foreach(var fullAccess in new[]{true,false})
+        {
+            var approvalCalls=0;
+            LaboratoryToolResult? result=null;
+            try{result=runner.RunAsync(request.RootElement,(_,_)=>{approvalCalls++;return Task.FromResult(true);},CancellationToken.None,fullAccess,restricted).GetAwaiter().GetResult();}
+            catch(InvalidOperationException) when(restricted){}
+            if(restricted){True(result==null,"restricted CMD unexpectedly ran");True(approvalCalls==0,"blocked program requested approval");}
+            else{True(result!=null&&!result.IsError&&result.Text.Contains("access-ready"),"unrestricted CMD failed");True(approvalCalls==(fullAccess?0:1),"approval state mismatch");}
+        }
+    });
+}
+
+static void LaboratoryToolHelpAndPythonEnvironment()
+{
+    WithLaboratory((root,history)=>
+    {
+        var workspace=new LaboratoryWorkspace(root,history);
+        LaboratoryToolResult Execute(string name,string json)
+        {using var args=System.Text.Json.JsonDocument.Parse(json);return workspace.Execute(name,args.RootElement);}
+        var discover=Execute("python_environment","""{"action":"discover"}""");
+        True(!discover.IsError&&discover.Text.Contains("3.12"),"managed Python discovery failed: "+discover.Text);
+        var help=Execute("tool_help","""{"executable":"uv","topic":"venv"}""");
+        True(!help.IsError&&help.Text.Contains("--python"),"uv help missing expected options");
+        var create=Execute("python_environment","""{"action":"create","python_version":"3.12"}""");
+        True(!create.IsError&&File.Exists(Path.Combine(root,".venv","Scripts","python.exe")),"project venv was not created: "+create.Text);
+        var install=Execute("python_environment","""{"action":"install","packages":["colorama"]}""");
+        True(!install.IsError,"dependency installation failed: "+install.Text);
+        var run=Execute("python_environment","""{"action":"run","arguments":["-c","import sys, colorama; print(sys.executable); print('environment-ok')"]}""");
+        True(!run.IsError&&run.Text.Contains("environment-ok")&&run.Text.Contains(Path.Combine(root,".venv")),"project interpreter was not used: "+run.Text);
+    });
+}
+
+static void LaboratoryAutonomousEnvironmentIntegration()
+{
+    WithProcessRunner((runner,root)=>
+    {
+        LaboratoryToolResult Run(string executable,string[] arguments,int timeout=600)
+        {
+            using var json=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{executable,arguments,timeout_seconds=timeout}));
+            return runner.RunAsync(json.RootElement,null,CancellationToken.None,true,false).GetAwaiter().GetResult();
+        }
+        void Success(string label,LaboratoryToolResult result)=>True(!result.IsError,$"{label}: {result.Text}");
+        Success("uv python install",Run("uv",["python","install","3.12"]));
+        Success("uv venv",Run("uv",["venv","--python","3.12",".venv"]));
+        var interpreter=Path.Combine(root,".venv","Scripts","python.exe");
+        Success("uv pip install",Run("uv",["pip","install","--python",interpreter,"colorama"]));
+        Success("import external library",Run(interpreter,["-c","import colorama; print('isolated-ready')"]));
+        var failed=Run("uv",["pip","install","--python",interpreter,"brainbox-nonexistent-package-123456789","--offline"],30);
+        True(failed.IsError&&failed.Text.Contains("EXIT_CODE:"),"dependency failure was not diagnosed");
+        var downloaded=Path.Combine(root,"downloaded-license.txt");
+        Success("curl download",Run("curl",["-L","--fail","-o",downloaded,"https://raw.githubusercontent.com/astral-sh/uv/main/LICENSE-MIT"],60));
+        True(File.Exists(downloaded)&&new FileInfo(downloaded).Length>0,"downloaded file missing");
+        var zip=Path.Combine(root,"sample.zip");
+        using(var archive=System.IO.Compression.ZipFile.Open(zip,System.IO.Compression.ZipArchiveMode.Create))
+        {var entry=archive.CreateEntry("sample.txt");using var writer=new StreamWriter(entry.Open());writer.Write("archive-ready");}
+        Success("tar extract",Run("tar",["-xf",zip]));
+        True(File.ReadAllText(Path.Combine(root,"sample.txt"))=="archive-ready","archive content incorrect");
+    });
 }
 
 static void WithLaboratory(Action<string,string> test)

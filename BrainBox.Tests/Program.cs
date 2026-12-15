@@ -68,6 +68,8 @@ var tests = new (string Name, Action Body)[]
     ,("Laboratory progress warning", LaboratoryProgressWarning)
     ,("Laboratory process access combinations", LaboratoryProcessAccessCombinations)
     ,("Laboratory tool help and Python environment", LaboratoryToolHelpAndPythonEnvironment)
+    ,("Laboratory structured outcomes and absolute paths", LaboratoryStructuredOutcomesAndPaths)
+    ,("Laboratory process cwd with Unicode path", LaboratoryProcessWorkingDirectory)
 };
 
 if(Environment.GetEnvironmentVariable("BRAINBOX_INTEGRATION_TESTS")=="1")
@@ -161,8 +163,8 @@ static void LaboratoryHistoryRoundTrip()
     {
         var correlation=Guid.NewGuid();var large=new string('Ж',1200);var first=new LaboratoryWorkspace(root,history);
         first.RecordOperation(new LaboratoryOperation{CorrelationId=correlation,Actor="Модель",ModelName="Афина · 9B",Tool="write_file",Status="Requested",Target="main.py",Parameters="{\"content\":\"полный текст\"}",Result="Запрос"});
-        first.RecordOperation(new LaboratoryOperation{CorrelationId=correlation,Actor="BrainBox",ModelName="Афина · 9B",Tool="write_file",Status="Succeeded",Target="main.py",Parameters="{\"content\":\"полный текст\"}",Result=large,After=large});
-        var restored=new LaboratoryWorkspace(root,history);True(restored.Operations.Count==2,"history count");True(restored.Operations[0].CorrelationId==correlation,"correlation id");Equal("Афина · 9B",restored.Operations[0].ModelName);Equal(large,restored.Operations[1].Result);Equal(large,restored.Operations[1].After!);True(restored.Operations[1].Sequence>restored.Operations[0].Sequence,"sequence order");
+        first.RecordOperation(new LaboratoryOperation{CorrelationId=correlation,Actor="BrainBox",ModelName="Афина · 9B",Tool="write_file",Status="Succeeded",Outcome="SuccessChanged",ExitCode=0,ResolvedPath=Path.Combine(root,"main.py"),WorkingDirectory=root,StandardOutputReference="out.log",StandardErrorReference="err.log",StateChanged=true,Target="main.py",Parameters="{\"content\":\"полный текст\"}",Result=large,After=large});
+        var restored=new LaboratoryWorkspace(root,history);True(restored.Operations.Count==2,"history count");True(restored.Operations[0].CorrelationId==correlation,"correlation id");Equal("Афина · 9B",restored.Operations[0].ModelName);Equal(large,restored.Operations[1].Result);Equal(large,restored.Operations[1].After!);True(restored.Operations[1].Sequence>restored.Operations[0].Sequence,"sequence order");Equal("SuccessChanged",restored.Operations[1].Outcome!);True(restored.Operations[1].ExitCode==0&&restored.Operations[1].StateChanged==true,"new tool evidence fields were not restored");Equal("out.log",restored.Operations[1].StandardOutputReference!);
     });
 }
 
@@ -225,7 +227,7 @@ static void LaboratoryProcessSyntaxError()=>WithProcessRunner((runner,root)=>
 static void LaboratoryProcessRuntimeError()=>WithProcessRunner((runner,root)=>
 {
     File.WriteAllText(Path.Combine(root,"boom.py"),"raise RuntimeError('boom')\n");var result=Run(runner,"""{"executable":"python","arguments":["boom.py"],"timeout_seconds":10}""");
-    True(result.IsError,"runtime exception was accepted");True(result.Text.Contains("RuntimeError: boom"),"stderr missing");
+    True(result.IsError&&result.ExitCode!=0&&result.Outcome==LaboratoryToolOutcome.Failed,"runtime exception or exit code was misreported");True(result.Text.Contains("RuntimeError: boom"),"stderr missing");
 });
 
 static void LaboratoryProcessTimeout()=>WithProcessRunner((runner,root)=>
@@ -257,7 +259,7 @@ static void LaboratoryFullAccessPreferenceSerialization()
 
 static void LaboratoryAbsoluteExecutableBlocked()=>WithProcessRunner((runner,root)=>
 {
-    using var document=System.Text.Json.JsonDocument.Parse("""{"executable":"C:\\\\Windows\\\\System32\\\\cmd.exe","arguments":[]}""");var blocked=false;try{_=runner.RunAsync(document.RootElement,(_,_)=>Task.FromResult(true),CancellationToken.None).GetAwaiter().GetResult();}catch(InvalidOperationException){blocked=true;}True(blocked,"absolute executable path was accepted");
+    using var document=System.Text.Json.JsonDocument.Parse("""{"executable":"C:\\\\Windows\\\\System32\\\\cmd.exe","arguments":[]}""");var result=runner.RunAsync(document.RootElement,(_,_)=>Task.FromResult(true),CancellationToken.None).GetAwaiter().GetResult();Equal("Blocked",result.Status!);True(result.Outcome==LaboratoryToolOutcome.Blocked&&result.IsError,"absolute executable path was accepted");
 });
 
 static LaboratoryToolResult Run(LaboratoryProcessRunner runner,string json,CancellationToken token=default)
@@ -318,15 +320,12 @@ static void LaboratoryWorkspaceRestrictionCombinations()
 {
     WithLaboratory((root,history)=>
     {
-        var workspace=new LaboratoryWorkspace(root,history);var outside=Path.Combine(Path.GetDirectoryName(root)!,"outside.txt");
-        using var args=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{path=outside,content="test"}));
-        foreach(var fullAccess in new[]{false,true})
-        {
-            workspace.RestrictToWorkspace=true;True(workspace.Execute("write_file",args.RootElement).IsError,"restricted absolute path allowed");
-            workspace.RestrictToWorkspace=false;
-            if(!File.Exists(outside))True(!workspace.Execute("write_file",args.RootElement).IsError,"unrestricted absolute path blocked");
-            True(File.ReadAllText(outside)=="test","outside content wrong");
-        }
+        var workspace=new LaboratoryWorkspace(root,history);var inside=Path.Combine(root,"Каталог с пробелами","данные.txt");var outside=Path.Combine(Path.GetDirectoryName(root)!,"outside-"+Guid.NewGuid().ToString("N")+".txt");
+        using var insideArgs=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{path=inside,content="inside"}));
+        using var outsideArgs=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{path=outside,content="outside"}));
+        workspace.RestrictToWorkspace=true;var allowed=workspace.Execute("write_file",insideArgs.RootElement);True(!allowed.IsError&&File.ReadAllText(inside)=="inside","absolute path inside workspace was rejected");
+        True(workspace.Execute("write_file",outsideArgs.RootElement).IsError,"restricted absolute path outside workspace allowed");
+        workspace.RestrictToWorkspace=false;var unrestricted=workspace.Execute("write_file",outsideArgs.RootElement);True(!unrestricted.IsError&&File.ReadAllText(outside)=="outside","unrestricted absolute path blocked");
     });
 }
 
@@ -367,6 +366,7 @@ static void LaboratoryCompleteProcessOutput()
         using var request=System.Text.Json.JsonDocument.Parse("""{"executable":"python","arguments":["-c","print('BEGIN'); print('x' * 100000); print('END')"],"timeout_seconds":30}""");
         var result=runner.RunAsync(request.RootElement,null,CancellationToken.None,true,false).GetAwaiter().GetResult();
         True(!result.IsError,"long process failed");
+        True(result.StandardOutputReference is not null&&result.StandardErrorReference is not null,"structured output references missing");
         var line=result.Text.Split('\n').First(x=>x.StartsWith("STDOUT_FILE: "));
         var path=line["STDOUT_FILE: ".Length..].Trim();
         True(File.Exists(path),"full output file missing");
@@ -406,10 +406,8 @@ static void LaboratoryProcessAccessCombinations()
         foreach(var fullAccess in new[]{true,false})
         {
             var approvalCalls=0;
-            LaboratoryToolResult? result=null;
-            try{result=runner.RunAsync(request.RootElement,(_,_)=>{approvalCalls++;return Task.FromResult(true);},CancellationToken.None,fullAccess,restricted).GetAwaiter().GetResult();}
-            catch(InvalidOperationException) when(restricted){}
-            if(restricted){True(result==null,"restricted CMD unexpectedly ran");True(approvalCalls==0,"blocked program requested approval");}
+            var result=runner.RunAsync(request.RootElement,(_,_)=>{approvalCalls++;return Task.FromResult(true);},CancellationToken.None,fullAccess,restricted).GetAwaiter().GetResult();
+            if(restricted){True(result.IsError&&result.Outcome==LaboratoryToolOutcome.Blocked,"restricted CMD unexpectedly ran");True(approvalCalls==0,"blocked program requested approval");}
             else{True(result!=null&&!result.IsError&&result.Text.Contains("access-ready"),"unrestricted CMD failed");True(approvalCalls==(fullAccess?0:1),"approval state mismatch");}
         }
     });
@@ -419,19 +417,69 @@ static void LaboratoryToolHelpAndPythonEnvironment()
 {
     WithLaboratory((root,history)=>
     {
-        var workspace=new LaboratoryWorkspace(root,history);
+        var workspace=new LaboratoryWorkspace(root,history);var project=Path.Combine(root,"Проект с пробелом");Directory.CreateDirectory(project);var runner=new LaboratoryProcessRunner(root);var approve=new Func<LaboratoryExecutionRequest,CancellationToken,Task<bool>>((_,_)=>Task.FromResult(true));
         LaboratoryToolResult Execute(string name,string json)
-        {using var args=System.Text.Json.JsonDocument.Parse(json);return workspace.Execute(name,args.RootElement);}
+        {using var args=System.Text.Json.JsonDocument.Parse(json);runner.SetRootPath(workspace.RootPath);return workspace.ExecuteAsync(name,args.RootElement,runner,approve,CancellationToken.None,true).GetAwaiter().GetResult();}
         var discover=Execute("python_environment","""{"action":"discover"}""");
-        True(!discover.IsError&&discover.Text.Contains("3.12"),"managed Python discovery failed: "+discover.Text);
-        var help=Execute("tool_help","""{"executable":"uv","topic":"venv"}""");
-        True(!help.IsError&&help.Text.Contains("--python"),"uv help missing expected options");
-        var create=Execute("python_environment","""{"action":"create","python_version":"3.12"}""");
-        True(!create.IsError&&File.Exists(Path.Combine(root,".venv","Scripts","python.exe")),"project venv was not created: "+create.Text);
-        var install=Execute("python_environment","""{"action":"install","packages":["colorama"]}""");
+        True(!discover.IsError&&discover.Text.Contains("3.12")&&discover.ExitCode==0,"managed Python discovery failed: "+discover.Text);
+        using(var deniedArgs=System.Text.Json.JsonDocument.Parse("""{"executable":"uv","topic":"venv"}"""))
+        {
+            var denied=workspace.ExecuteAsync("tool_help",deniedArgs.RootElement,runner,(_,_)=>Task.FromResult(false),CancellationToken.None,false).GetAwaiter().GetResult();
+            True(denied.IsError&&denied.Outcome==LaboratoryToolOutcome.Denied&&denied.ExitCode is null,"tool_help bypassed process confirmation");
+        }
+        using(var blockedArgs=System.Text.Json.JsonDocument.Parse("""{"executable":"cmd","topic":"/?"}"""))
+        {
+            var blocked=workspace.ExecuteAsync("tool_help",blockedArgs.RootElement,runner,approve,CancellationToken.None,true).GetAwaiter().GetResult();
+            True(blocked.IsError&&blocked.Outcome==LaboratoryToolOutcome.Blocked,"workspace restriction was bypassed by tool_help/full access");
+        }
+        var help=Execute("tool_help","""{"executable":"uv.exe","topic":"venv"}""");
+        True(!help.IsError&&help.Text.Contains("--python")&&help.ExitCode==0,"uv help missing expected options");
+        var create=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="create",project_path=Path.GetFileName(project),python_version="3.12"}));
+        var python=Path.Combine(project,".venv","Scripts","python.exe");True(!create.IsError&&File.Exists(python)&&create.Outcome==LaboratoryToolOutcome.SuccessChanged,"project venv was not created: "+create.Text);
+        var repeatCreate=Execute("python_environment","""{"action":"create"}""");True(!repeatCreate.IsError&&repeatCreate.Outcome==LaboratoryToolOutcome.AlreadyExists&&repeatCreate.StateChanged==false,"existing venv create did not report unchanged state");
+        var install=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="install",packages=new[]{"colorama"}}));
         True(!install.IsError,"dependency installation failed: "+install.Text);
-        var run=Execute("python_environment","""{"action":"run","arguments":["-c","import sys, colorama; print(sys.executable); print('environment-ok')"]}""");
-        True(!run.IsError&&run.Text.Contains("environment-ok")&&run.Text.Contains(Path.Combine(root,".venv")),"project interpreter was not used: "+run.Text);
+        var run=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="run",arguments=new[]{"-c","import os,sys,colorama; print(sys.executable); print('CWD='+os.getcwd()); print('environment-ok')"}}));
+        True(!run.IsError&&run.Text.Contains("environment-ok")&&run.Text.Contains(Path.Combine(project,".venv"))&&run.Text.Contains("CWD="+project),"project interpreter/cwd was not used: "+run.Text);
+        var check=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="check"}));True(!check.IsError&&check.Text.Contains("EXECUTABLE=")&&check.Text.Contains("CWD="+project),"python check omitted resolved interpreter/cwd: "+check.Text);
+    });
+}
+
+static void LaboratoryStructuredOutcomesAndPaths()
+{
+    WithLaboratory((root,history)=>
+    {
+        var workspace=new LaboratoryWorkspace(root,history);System.Text.Json.JsonElement Args(string json)=>System.Text.Json.JsonDocument.Parse(json).RootElement.Clone();
+        var directory=Path.Combine("Папка с пробелом","вложенный проект");var created=workspace.Execute("create_directory",Args(System.Text.Json.JsonSerializer.Serialize(new{path=directory})));
+        True(created.Outcome==LaboratoryToolOutcome.SuccessChanged&&created.StateChanged==true,"directory create did not report state change");
+        var repeated=workspace.Execute("create_directory",Args(System.Text.Json.JsonSerializer.Serialize(new{path=directory})));
+        True(repeated.Outcome==LaboratoryToolOutcome.AlreadyExists&&!repeated.IsError&&repeated.StateChanged==false,"existing directory result was inaccurate");
+        var file=Path.Combine(directory,"данные.txt");var write=workspace.Execute("write_file",Args(System.Text.Json.JsonSerializer.Serialize(new{path=file,content="текст"})));
+        True(write.Outcome==LaboratoryToolOutcome.SuccessChanged&&write.ResolvedPath==Path.GetFullPath(Path.Combine(root,file)),"resolved file path was not recorded");
+        var same=workspace.Execute("replace_file",Args(System.Text.Json.JsonSerializer.Serialize(new{path=file,content="текст"})));
+        True(same.Outcome==LaboratoryToolOutcome.SuccessUnchanged&&same.StateChanged==false,"no-op replacement reported a mutation");
+        var read=workspace.Execute("read_file",Args(System.Text.Json.JsonSerializer.Serialize(new{path=Path.GetFullPath(Path.Combine(root,file))})));
+        True(read.Outcome==LaboratoryToolOutcome.SuccessUnchanged&&!read.IsError&&read.Text=="текст","absolute read inside workspace failed");
+        var blocked=workspace.Execute("read_file",Args(System.Text.Json.JsonSerializer.Serialize(new{path=Path.GetTempPath()})));
+        True(blocked.IsError,"absolute path outside restricted workspace was accepted");
+        using var escape=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{action="create",project_path="..\\outside",environment_path=".venv"}));
+        var runner=new LaboratoryProcessRunner(root);var envEscape=workspace.ExecuteAsync("python_environment",escape.RootElement,runner,null,CancellationToken.None,true).GetAwaiter().GetResult();
+        True(envEscape.IsError&&envEscape.Outcome==LaboratoryToolOutcome.Blocked,"nested project traversal escaped workspace");
+    });
+}
+
+static void LaboratoryProcessWorkingDirectory()
+{
+    WithProcessRunner((runner,root)=>
+    {
+        var cwd=Path.Combine(root,"Проект с пробелом","подпапка");Directory.CreateDirectory(cwd);var context=new LaboratoryExecutionContext(root,Path.GetDirectoryName(cwd)!,cwd,null,false,true);
+        using var request=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{executable="python",arguments=new[]{"-c","import os; print(os.getcwd()); open('файл.txt','w',encoding='utf-8').write('ok')"},working_directory=cwd,timeout_seconds=30}));
+        var result=runner.RunAsync(request.RootElement,null,CancellationToken.None,true,false,context).GetAwaiter().GetResult();
+        True(!result.IsError&&result.ExitCode==0&&result.Text.Contains(cwd),"absolute cwd with Unicode/spaces failed: "+result.Text);
+        True(File.ReadAllText(Path.Combine(cwd,"файл.txt"))=="ok","process did not run in requested cwd");Equal(cwd,result.WorkingDirectory!);
+        var restrictedContext=context with{RestrictToWorkspace=true};
+        var restricted=runner.RunAsync(request.RootElement,null,CancellationToken.None,true,true,restrictedContext).GetAwaiter().GetResult();
+        True(!restricted.IsError&&restricted.ExitCode==0&&restricted.Text.Contains(cwd),"absolute cwd inside restricted workspace was rejected: "+restricted.Text);
     });
 }
 

@@ -91,11 +91,18 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
             .AppendLine($"{AppText.Pick("Исполнитель","Actor")}: {actor}")
             .AppendLine($"{AppText.Pick("Модель","Model")}: {operation.ModelName}")
             .AppendLine($"{AppText.Pick("Статус","Status")}: {operation.Status}")
+            .AppendLine($"{AppText.Pick("Итог","Outcome")}: {operation.Outcome??"—"}; {AppText.Pick("изменение состояния","state change")}: {(operation.StateChanged is null?AppText.Pick("не установлено","unknown"):operation.StateChanged.Value?AppText.Pick("да","yes"):AppText.Pick("нет","no"))}")
             .AppendLine($"{AppText.Pick("Инструмент","Tool")}: {operation.Tool}")
             .AppendLine($"{AppText.Pick("Цель","Target")}: {operation.Target}")
             .AppendLine($"CorrelationId: {operation.CorrelationId}")
             .AppendLine().AppendLine(AppText.Pick("Параметры:","Parameters:")).AppendLine(operation.Parameters)
             .AppendLine().AppendLine(AppText.Pick("Результат:","Result:")).AppendLine(operation.Result);
+        if(operation.ExitCode is not null)text.AppendLine().AppendLine($"Exit code: {operation.ExitCode}");
+        if(operation.ErrorKind is not null)text.AppendLine($"Error kind: {operation.ErrorKind}");
+        if(operation.ResolvedPath is not null)text.AppendLine($"{AppText.Pick("Разрешённый путь","Resolved path")}: {operation.ResolvedPath}");
+        if(operation.WorkingDirectory is not null)text.AppendLine($"Working directory: {operation.WorkingDirectory}");
+        if(operation.StandardOutputReference is not null)text.AppendLine($"STDOUT file: {operation.StandardOutputReference}");
+        if(operation.StandardErrorReference is not null)text.AppendLine($"STDERR file: {operation.StandardErrorReference}");
         if(operation.Before!=null)text.AppendLine().AppendLine(AppText.Pick("До:","Before:")).AppendLine(operation.Before);
         if(operation.After!=null)text.AppendLine().AppendLine(AppText.Pick("После:","After:")).AppendLine(operation.After);
         return text.ToString();

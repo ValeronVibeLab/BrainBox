@@ -70,6 +70,8 @@ var tests = new (string Name, Action Body)[]
     ,("Laboratory tool help and Python environment", LaboratoryToolHelpAndPythonEnvironment)
     ,("Laboratory structured outcomes and absolute paths", LaboratoryStructuredOutcomesAndPaths)
     ,("Laboratory process cwd with Unicode path", LaboratoryProcessWorkingDirectory)
+    ,("Laboratory validates tool schemas before execution", LaboratoryToolArgumentSchemas)
+    ,("Laboratory allows text-only completion and bounds mutation correction", LaboratoryTaskGuardAutonomy)
 };
 
 if(Environment.GetEnvironmentVariable("BRAINBOX_INTEGRATION_TESTS")=="1")
@@ -279,13 +281,47 @@ static void LaboratoryExpandedFiles()
         var workspace=new LaboratoryWorkspace(root,history);
         System.Text.Json.JsonElement Args(string json)=>System.Text.Json.JsonDocument.Parse(json).RootElement.Clone();
         True(!workspace.Execute("write_file",Args("{\"path\":\"a.txt\",\"content\":\"alpha\\nbeta\"}")).IsError,"write failed");
+        var nested=Path.Combine(root,"nested");Directory.CreateDirectory(nested);File.WriteAllText(Path.Combine(nested,"child.txt"),"nested");
+        var listing=workspace.Execute("list_files",Args("{\"path\":\"nested\"}"));True(!listing.IsError&&listing.Text.Contains("child.txt")&&!listing.Text.Contains("nested\\\\child.txt"),"scoped list_files path did not return relative entries");
         True(workspace.Execute("read_lines",Args("{\"path\":\"a.txt\",\"start_line\":2}")).Text.Contains("beta"),"range read failed");
+        True(!workspace.Execute("replace_text",Args("{\"path\":\"a.txt\",\"old_text\":\"alpha\",\"new_text\":\"x\"}")).IsError,"replace_text failed to replace a unique fragment");
+        True(!workspace.Execute("write_file",Args("{\"path\":\"duplicates.txt\",\"content\":\"same\\nsame\"}")).IsError,"duplicate test file creation failed");
+        var duplicate=workspace.Execute("replace_text",Args("{\"path\":\"duplicates.txt\",\"old_text\":\"same\",\"new_text\":\"changed\"}"));True(duplicate.IsError,"replace_text changed a non-unique fragment");
         True(!workspace.Execute("copy_path",Args("{\"source_path\":\"a.txt\",\"destination_path\":\"b.txt\"}")).IsError,"copy failed");
         True(!workspace.Execute("apply_patch",Args("{\"path\":\"b.txt\",\"old_text\":\"beta\",\"new_text\":\"gamma\"}")).IsError,"patch failed");
         True(workspace.Execute("compare_files",Args("{\"left_path\":\"a.txt\",\"right_path\":\"b.txt\"}")).Text.Contains("gamma"),"compare failed");
         True(!workspace.Execute("move_path",Args("{\"source_path\":\"b.txt\",\"destination_path\":\"c.txt\"}")).IsError,"move failed");
         True(workspace.Execute("read_file",Args("{\"path\":\"c.txt\"}")).Text.Contains("gamma"),"moved content missing");
     });
+}
+
+static void LaboratoryToolArgumentSchemas()
+{
+    var schemas=LaboratoryToolArgumentValidator.CreateSchemas(LaboratoryAgent.Definitions());
+    string? Validate(string json)=>LaboratoryToolArgumentValidator.Validate("run_process",System.Text.Json.JsonDocument.Parse(json).RootElement,schemas);
+    True(Validate("{\"executable\":\"python\",\"arguments\":[\"-c\",\"print(1)\"],\"background\":true}")==null,"valid process arguments rejected");
+    True(Validate("{\"executable\":\"python\",\"arguments\":\"-c\"}")?.Contains("arguments") == true,"array type error not caught");
+    True(Validate("{\"arguments\":[]}")?.Contains("required property 'executable'") == true,"missing required property was accepted");
+    True(Validate("{\"executable\":\"python\",\"surprise\":true}")?.Contains("unexpected property") == true,"additional property was accepted");
+    var python=System.Text.Json.JsonDocument.Parse("{\"action\":\"run\",\"arguments\":[\"-c\",\"print(1)\"]}");
+    True(LaboratoryToolArgumentValidator.Validate("python_environment",python.RootElement,schemas)==null,"valid Python environment arguments rejected");
+    var invalidAction=System.Text.Json.JsonDocument.Parse("{\"action\":\"remove\"}");
+    True(LaboratoryToolArgumentValidator.Validate("python_environment",invalidAction.RootElement,schemas)?.Contains("outside the allowed choices") == true,"enum violation was accepted");
+    var badEnvironment=System.Text.Json.JsonDocument.Parse("{\"executable\":\"python\",\"environment\":{\"X\":1}}");
+    True(LaboratoryToolArgumentValidator.Validate("run_process",badEnvironment.RootElement,schemas)?.Contains("environment.X") == true,"nested environment value type error not caught");
+    var unknown=System.Text.Json.JsonDocument.Parse("{}");
+    True(LaboratoryToolArgumentValidator.Validate("unknown_tool",unknown.RootElement,schemas)?.Contains("unknown tool") == true,"unknown tool was accepted");
+}
+
+static void LaboratoryTaskGuardAutonomy()
+{
+    var explanation=new LaboratoryTaskGuard("Explain what FizzBuzz is.");
+    True(explanation.EvaluateText("FizzBuzz is a simple divisibility exercise.")==LaboratoryCompletionDecision.Accept,"text-only explanation was forced to use tools");
+    var mutation=new LaboratoryTaskGuard("Please fix the bug in the file.");
+    True(mutation.EvaluateText("Here is how I would fix it.")==LaboratoryCompletionDecision.RetryForMutation,"mutation request did not receive its single correction");
+    True(mutation.EvaluateText("I fixed it.")==LaboratoryCompletionDecision.MutationUnconfirmed,"second unsupported mutation claim was accepted");
+    var impossible=new LaboratoryTaskGuard("Исправь файл.");
+    True(impossible.EvaluateText("Изменить невозможно: файл недоступен.")==LaboratoryCompletionDecision.NoChangeRequired,"justified refusal was forced to mutate");
 }
 
 static void LaboratoryShellBackground()

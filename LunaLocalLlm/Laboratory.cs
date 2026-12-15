@@ -107,15 +107,16 @@ public sealed class LaboratoryWorkspace
             RecordOperation(new LaboratoryOperation{CorrelationId=request.CorrelationId,RequestId=request.RequestId,Actor="BrainBox",ModelName=request.ModelName,Tool=request.Tool,Status="Interrupted",Target=request.Target,Parameters=request.Parameters,Result="Предыдущий запуск BrainBox завершился до фиксации результата. Фактический итог операции неизвестен.",IsError=true});
     }
     void SetHistoryWarning(string warning){HistoryWarning=warning;LaboratoryDiagnostics.Log(warning);Changed?.Invoke(this,EventArgs.Empty);}
-    public IReadOnlyList<string> ListTree()
+    public IReadOnlyList<string> ListTree(string? relativePath=null)
     {
-        var result=new List<string>();var pending=new Stack<string>();pending.Push(RootPath);
+        var folder=LaboratoryPathResolver.ResolveDirectory(relativePath??".",RootPath,ExecutionContext(),true);
+        var result=new List<string>();var pending=new Stack<string>();pending.Push(folder);
         while(pending.Count>0&&result.Count<600)
         {
             var directory=pending.Pop();foreach(var path in Directory.EnumerateFileSystemEntries(directory).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase))
             {
                 var attributes=File.GetAttributes(path);if((attributes&FileAttributes.ReparsePoint)!=0)continue;var isDirectory=(attributes&FileAttributes.Directory)!=0;
-                result.Add(Path.GetRelativePath(RootPath,path)+(isDirectory?Path.DirectorySeparatorChar.ToString():""));if(isDirectory)pending.Push(path);if(result.Count>=600)break;
+                result.Add(Path.GetRelativePath(folder,path)+(isDirectory?Path.DirectorySeparatorChar.ToString():""));if(isDirectory)pending.Push(path);if(result.Count>=600)break;
             }
         }
         return result.OrderBy(path=>path,StringComparer.OrdinalIgnoreCase).ToArray();
@@ -128,7 +129,7 @@ public sealed class LaboratoryWorkspace
         {
             var result=name switch
             {
-                "list_files"=>new LaboratoryToolResult(JsonSerializer.Serialize(ListTree()),"."),
+                "list_files"=>new LaboratoryToolResult(JsonSerializer.Serialize(ListTree(OptionalString(arguments,"path")??".")),OptionalString(arguments,"path")??"."),
                 "read_file"=>ReadFile(arguments),
                 "write_file"=>WriteFile(arguments),
                 "replace_text"=>ReplaceText(arguments),
@@ -145,7 +146,7 @@ public sealed class LaboratoryWorkspace
                 "delete_directory"=>DeleteDirectory(arguments),
                 "read_lines"=>ReadLines(arguments),
                 "binary_info"=>BinaryInfo(arguments),
-                "apply_patch"=>ApplyPatch(arguments),
+                "apply_patch"=>ReplaceText(arguments),
                 "tool_help" or "python_environment"=>new LaboratoryToolResult("This tool must run through the laboratory process dispatcher.",name,IsError:true,Status:"Blocked") {ExplicitOutcome=LaboratoryToolOutcome.Blocked},
                 _=>new LaboratoryToolResult("ERROR: unsupported tool",".",IsError:true)
             };
@@ -397,14 +398,6 @@ public sealed class LaboratoryWorkspace
             }
         }
     }
-    LaboratoryToolResult ApplyPatch(JsonElement args)
-    {
-        var relative=Required(args,"path");var oldText=Required(args,"old_text");var newText=Required(args,"new_text");var path=SafeFilePath(relative);
-        if(oldText.Length==0)return new("ERROR: empty patch context",relative,IsError:true);
-        var before=File.ReadAllText(path);var occurrences=before.Split(oldText,StringSplitOptions.None).Length-1;
-        if(occurrences!=1)return new($"ERROR: patch context occurs {occurrences} times",relative,IsError:true);
-        var after=before.Replace(oldText,newText,StringComparison.Ordinal);if(before==after)return new("Patch matched; file content is unchanged.",relative,before,after,Status:"Unchanged");File.WriteAllText(path,after);return new("OK: patch applied",relative,before,after);
-    }
     static int OptionalPositive(JsonElement args,string name,int fallback)=>args.TryGetProperty(name,out var value)&&value.TryGetInt32(out var number)&&number>0?number:fallback;
     string SafeFilePath(string relative)
     {
@@ -450,7 +443,7 @@ public sealed class LaboratoryAgent
     public async Task<string> RunAsync(IReadOnlyList<ChatMessage> context,CancellationToken token,LaboratorySupplementQueue? supplements=null)
     {
         LastUsage=new(0,0);
-        var tools=Definitions();var messages=new List<object>();
+        var tools=Definitions();var argumentSchemas=LaboratoryToolArgumentValidator.CreateSchemas(tools);var messages=new List<object>();
         var systemMessage=context.FirstOrDefault(message=>message.role=="system");
         if(systemMessage!=null)messages.Add(new {systemMessage.role,systemMessage.content});
         foreach(var message in context.Where(message=>message.role!="system").TakeLast(8))messages.Add(new {message.role,message.content});
@@ -461,7 +454,7 @@ public sealed class LaboratoryAgent
         LaboratoryDiagnostics.Log($"agent environment passport: {passport.Diagnostic}");
         LaboratoryDiagnostics.Log($"agent access: restrict_to_workspace={workspace.RestrictToWorkspace}, full_access={FullAccessEnabled}, root={workspace.RootPath}, tools={string.Join(',',ToolNameList)}");
         if(messages.FirstOrDefault() is { } first&&first.GetType().GetProperty("role")!=null&&context.FirstOrDefault()?.role=="system")messages[0]=new {role="system",content=safety.Trim()+"\n\n"+context[0].content};else messages.Insert(0,new {role="system",content=safety.Trim()});
-        var final=new StringBuilder();var usedTools=false;var forcedRetry=false;var lengthRecoveryUsed=false;var modelName=CurrentModelName;var requestId=Guid.NewGuid();
+        var final=new StringBuilder();var usedTools=false;var lengthRecoveryUsed=false;var modelName=CurrentModelName;var requestId=Guid.NewGuid();
         var latestUserRequest=context.LastOrDefault(message=>message.role=="user")?.content??string.Empty;
         var taskGuard=new LaboratoryTaskGuard(latestUserRequest);
         var actionMonitor=new LaboratoryActionMonitor();
@@ -483,12 +476,12 @@ public sealed class LaboratoryAgent
             token.ThrowIfCancellationRequested();step++;
             StatusChanged?.Invoke(this,ThinkingStatus);
             var clock=Stopwatch.StartNew();
-            var toolRequired=!usedTools;
+            var toolExpected=!usedTools;
             var turnContext=messages.ToArray();
             var turnMaxTokens=server.GetLaboratoryMaxTokens(turnContext,tools);
             if(turnMaxTokens<256)throw new LaboratoryGenerationLimitException(AppText.Pick("Контекст лаборатории заполнен. Начните новое задание или увеличьте контекст модели.","The development context is full. Start a new task or increase the model context."));
             ToolChatResult response;
-            try{response=await server.ToolChatAsync(turnContext,tools,toolRequired,token,turnMaxTokens);}
+            try{response=await server.ToolChatAsync(turnContext,tools,false,token,turnMaxTokens);}
             catch(ToolArgumentParseException error){LogToolArgumentParseFailure(modelName,step,clock.Elapsed,error);throw;}
             catch(Exception error){LaboratoryDiagnostics.Log($"model turn {step} failed after {clock.Elapsed.TotalSeconds:0.0}s: {error.GetType().Name}: {error.Message}");throw;}
             LaboratoryDiagnostics.Log($"model turn {step}: model={modelName}, max_tokens={turnMaxTokens}, elapsed={clock.Elapsed.TotalSeconds:0.0}s, finish={response.FinishReason??"null"}, prompt_tokens={response.PromptTokens?.ToString()??"null"}, completion_tokens={response.CompletionTokens?.ToString()??"null"}, tool_calls={response.ToolCalls.Count}, content_chars={response.Content.Length}");
@@ -500,7 +493,7 @@ public sealed class LaboratoryAgent
             }
             if(string.Equals(response.FinishReason,"length",StringComparison.OrdinalIgnoreCase))
             {
-                if(LaboratoryToolRecovery.ShouldRetry(response.FinishReason,response.ToolCalls.Count,toolRequired,lengthRecoveryUsed))
+                if(LaboratoryToolRecovery.ShouldRetry(response.FinishReason,response.ToolCalls.Count,toolExpected,lengthRecoveryUsed))
                 {
                     lengthRecoveryUsed=true;
                     LaboratoryDiagnostics.Log($"tool recovery started: model={modelName}, max_tokens={turnMaxTokens}, reason=length, tool_calls=0");
@@ -509,12 +502,12 @@ public sealed class LaboratoryAgent
                     if(recoveryMaxTokens<256)throw new LaboratoryGenerationLimitException(AppText.Pick("Недостаточно места в контексте для повторной попытки вызова инструмента.","Not enough context space for a tool retry."));
                     var recoveryClock=Stopwatch.StartNew();
                     ToolChatResult recovery;
-                    try{recovery=await server.ToolChatAsync(recoveryContext,tools,true,token,recoveryMaxTokens);}
+                    try{recovery=await server.ToolChatAsync(recoveryContext,tools,false,token,recoveryMaxTokens);}
                     catch(ToolArgumentParseException error){LogToolArgumentParseFailure(modelName,step,recoveryClock.Elapsed,error,"tool recovery");throw;}
                     catch(Exception error){LaboratoryDiagnostics.Log($"tool recovery failed after {recoveryClock.Elapsed.TotalSeconds:0.0}s: {error.GetType().Name}: {error.Message}");throw;}
                     LaboratoryDiagnostics.Log($"tool recovery result: model={modelName}, max_tokens={recoveryMaxTokens}, elapsed={recoveryClock.Elapsed.TotalSeconds:0.0}s, finish={recovery.FinishReason??"null"}, tool_calls={recovery.ToolCalls.Count}, prompt_tokens={recovery.PromptTokens?.ToString()??"null"}, completion_tokens={recovery.CompletionTokens?.ToString()??"null"}");
                     LastUsage=new(LastUsage.InputTokens+(recovery.PromptTokens??0),LastUsage.OutputTokens+(recovery.CompletionTokens??0));
-                    if(string.Equals(recovery.FinishReason,"length",StringComparison.OrdinalIgnoreCase)||recovery.ToolCalls.Count==0)
+                    if(string.Equals(recovery.FinishReason,"length",StringComparison.OrdinalIgnoreCase))
                         throw new LaboratoryGenerationLimitException(LaboratoryToolRecovery.RetryFailureMessage);
                     response=recovery;
                 }
@@ -529,20 +522,20 @@ public sealed class LaboratoryAgent
             if(response.ToolCalls.Count==0)
             {
                 messages.Add(response.Message);
-                if(!usedTools&&!forcedRetry){forcedRetry=true;messages.Add(new{role="user",content="Ты находишься в режиме лаборатории. Не выводи код в чат. Выполни запрос реальным вызовом одного или нескольких доступных инструментов, затем сообщи результат."});continue;}
-                StatusChanged?.Invoke(this,AppText.StatusIdle);if(!usedTools)return AppText.Pick("[Модель не вызвала инструменты. Файлы проекта не изменены.]","[The model did not call any tools. Project files were not modified.]");
                 var decision=taskGuard.EvaluateText(response.Content);
                 if(decision==LaboratoryCompletionDecision.RetryForMutation)
                 {
-                    LaboratoryDiagnostics.Log("agent correction issued: mutation requested, but only read-only tools completed");
-                    messages.Add(new{role="user",content="Пока выполнено только чтение; изменение файла ещё не подтверждено. Если изменение действительно требуется, самостоятельно выбери подходящий файловый инструмент и выполни операцию. Если изменение невозможно или уже не требуется, прямо объясни это. Не утверждай, что файл изменён, без успешного результата инструмента."});
+                    LaboratoryDiagnostics.Log($"agent correction issued: requested mutation is not confirmed; tools_used={usedTools}");
+                    messages.Add(new{role="user",content="Запрошенное изменение пока не подтверждено результатом инструмента. Если изменение действительно требуется, самостоятельно выбери подходящий инструмент и выполни операцию. Если оно невозможно или не требуется, прямо объясни почему. Не утверждай, что файл изменён, без успешного результата инструмента."});
                     continue;
                 }
+                StatusChanged?.Invoke(this,AppText.StatusIdle);
                 if(decision!=LaboratoryCompletionDecision.Accept)
                 {
                     LaboratoryDiagnostics.Log($"agent completed without confirmed mutation: decision={decision}, failed_mutation={taskGuard.FailedMutation}, correction_issued={taskGuard.CorrectionIssued}");
                     return taskGuard.FormatFactualResult(decision,response.Content);
                 }
+                if(!usedTools)return string.IsNullOrWhiteSpace(response.Content)?"[Ответ завершён; инструменты не потребовались.]":response.Content;
                 LaboratoryDiagnostics.Log($"agent completed: reason={(taskGuard.SuccessfulMutation?"successful_mutation":"read_only")}, used_tools={usedTools}");
                 if(!string.IsNullOrWhiteSpace(response.Content))final.Append(response.Content);return final.Length==0?"[Работа с файлами завершена.]":final.ToString();
             }
@@ -556,7 +549,9 @@ public sealed class LaboratoryAgent
                 StatusChanged?.Invoke(this,OperationStatus(call.Name));
                 processRunner.SetRootPath(workspace.RootPath);
                 LaboratoryToolResult result;
-                try{result=call.Name switch {"run_process"=>await processRunner.RunAsync(call.Arguments,ExecutionApprovalAsync,token,FullAccessEnabled,workspace.RestrictToWorkspace,workspace.ExecutionContext(FullAccessEnabled)),"process_status"=>processRunner.Status(call.Arguments),"process_output"=>processRunner.Output(call.Arguments),"process_stdin"=>await processRunner.WriteStdinAsync(call.Arguments,token),"stop_process"=>await processRunner.StopAsync(call.Arguments),_=>await workspace.ExecuteAsync(call.Name,call.Arguments,processRunner,ExecutionApprovalAsync,token,FullAccessEnabled)};}
+                var argumentError=LaboratoryToolArgumentValidator.Validate(call.Name,call.Arguments,argumentSchemas);
+                if(argumentError is not null)result=new LaboratoryToolResult($"ERROR: invalid arguments: {argumentError}",target,IsError:true,Status:"InvalidArguments"){ExplicitOutcome=LaboratoryToolOutcome.InvalidArguments,ErrorKind="invalid_arguments"};
+                else try{result=call.Name switch {"run_process"=>await processRunner.RunAsync(call.Arguments,ExecutionApprovalAsync,token,FullAccessEnabled,workspace.RestrictToWorkspace,workspace.ExecutionContext(FullAccessEnabled)),"process_status"=>processRunner.Status(call.Arguments),"process_output"=>processRunner.Output(call.Arguments),"process_stdin"=>await processRunner.WriteStdinAsync(call.Arguments,token),"stop_process"=>await processRunner.StopAsync(call.Arguments),_=>await workspace.ExecuteAsync(call.Name,call.Arguments,processRunner,ExecutionApprovalAsync,token,FullAccessEnabled)};}
                 catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
                 catch(Exception error){var invalid=error.Message.Contains("required",StringComparison.OrdinalIgnoreCase)||error.Message.Contains("must be",StringComparison.OrdinalIgnoreCase);result=new LaboratoryToolResult($"ERROR: {error.Message}",target,IsError:true,Status:invalid?"InvalidArguments":"Failed"){ExplicitOutcome=invalid?LaboratoryToolOutcome.InvalidArguments:LaboratoryToolOutcome.Failed};}
                 LaboratoryDiagnostics.Log($"tool completed: name={call.Name}, target={result.Target}, outcome={result.Outcome}, error_kind={result.ErrorKind??"n/a"}, state_changed={result.StateChanged?.ToString()??"unknown"}, exit_code={result.ExitCode?.ToString()??"n/a"}, resolved_path={result.ResolvedPath??"n/a"}, cwd={result.WorkingDirectory??"n/a"}, stdout_ref={result.StandardOutputReference??"n/a"}, stderr_ref={result.StandardErrorReference??"n/a"}, error={result.IsError}, result_chars={result.Text.Length}");
@@ -597,8 +592,8 @@ public sealed class LaboratoryAgent
     static void LogToolArgumentParseFailure(string modelName,long step,TimeSpan elapsed,ToolArgumentParseException error,string phase="model turn")
         =>LaboratoryDiagnostics.Log($"{phase} {step} invalid tool arguments: model={modelName}, max_tokens={error.MaxTokens}, elapsed={elapsed.TotalSeconds:0.0}s, finish={error.FinishReason??"null"}, prompt_tokens={error.PromptTokens?.ToString()??"null"}, completion_tokens={error.CompletionTokens?.ToString()??"null"}, tool_calls={error.ToolCallCount}, tool={error.ToolName}, arguments_length={error.ArgumentsLength}, parser={error.ParserErrorType}, line={error.LineNumber?.ToString()??"null"}, byte_position={error.BytePosition?.ToString()??"null"}, safe_fragment={error.SafeArgumentsFragment}");
     static string OperationStatus(string tool)=>tool switch{"list_files"=>AppText.Pick("Разработка: просмотр файлов","Dev: listing files"),"read_file"=>AppText.Pick("Разработка: чтение файла","Dev: reading file"),"write_file"=>AppText.Pick("Разработка: создание файла","Dev: creating file"),"replace_text" or "replace_file"=>AppText.Pick("Разработка: изменение файла","Dev: editing file"),"delete_file"=>AppText.Pick("Разработка: удаление файла","Dev: deleting file"),"move_file"=>AppText.Pick("Разработка: перемещение файла","Dev: moving file"),"create_directory"=>AppText.Pick("Разработка: создание папки","Dev: creating folder"),"run_process"=>AppText.Pick("Разработка: выполнение программы","Dev: running program"),_=>AppText.Pick("Разработка: работа с файлами","Dev: working with files")};
-    static IReadOnlyList<object> Definitions()=>new object[]{
-        Tool("list_files","Показывает до 600 путей от workspace root. Каталоги-ссылки не обходятся; операция ничего не изменяет.",new {type="object",properties=new { },additionalProperties=false}),
+    internal static IReadOnlyList<object> Definitions()=>new object[]{
+        Tool("list_files","Показывает до 600 путей от workspace root или переданного каталога. Каталоги-ссылки не обходятся; операция ничего не изменяет.",new {type="object",properties=new {path=new {type="string",description="Каталог относительно workspace root; по умолчанию корень. Допускается абсолютный путь согласно текущему режиму доступа."}},additionalProperties=false}),
         Tool("read_file","Читает существующий текстовый файл. Относительный path считается от workspace root; абсолютный путь допустим внутри него при включённом ограничении рабочей папкой.",new {type="object",properties=new {path=new {type="string"}},required=new[]{"path"},additionalProperties=false}),
         Tool("write_file","Создаёт новый текстовый файл и отсутствующие родительские каталоги. Не перезаписывает существующий файл; для него используй replace_text или replace_file. При включённом ограничении путь должен оставаться внутри workspace.",new {type="object",properties=new {path=new {type="string"},content=new {type="string"}},required=new[]{"path","content"},additionalProperties=false}),
         Tool("replace_text","Изменяет существующий файл, заменяя ровно одно точное вхождение old_text на new_text. Если новое содержимое совпадает с исходным, возвращает успешный результат без изменения.",new {type="object",properties=new {path=new {type="string"},old_text=new {type="string"},new_text=new {type="string"}},required=new[]{"path","old_text","new_text"},additionalProperties=false}),
@@ -615,7 +610,7 @@ public sealed class LaboratoryAgent
         Tool("copy_path","Копирует файл или каталог; целевой путь не должен существовать. Символические ссылки и junctions не копируются.",new {type="object",properties=new {source_path=new {type="string"},destination_path=new {type="string"}},required=new[]{"source_path","destination_path"},additionalProperties=false}),
         Tool("move_path","Перемещает файл или каталог.",new {type="object",properties=new {source_path=new {type="string"},destination_path=new {type="string"}},required=new[]{"source_path","destination_path"},additionalProperties=false}),
         Tool("delete_directory","Удаляет каталог со всем содержимым, если в дереве нет символических ссылок/junctions. Используй осторожно.",new {type="object",properties=new {path=new {type="string"}},required=new[]{"path"},additionalProperties=false}),
-        Tool("apply_patch","Заменяет ровно одно вхождение контекста в существующем файле; если итог совпадает с исходным, файл не перезаписывается.",new {type="object",properties=new {path=new {type="string"},old_text=new {type="string"},new_text=new {type="string"}},required=new[]{"path","old_text","new_text"},additionalProperties=false}),
+        Tool("apply_patch","Совместимый с прежними запросами псевдоним точечной замены; для новых вызовов предпочитай replace_text. Заменяет ровно одно вхождение контекста.",new {type="object",properties=new {path=new {type="string"},old_text=new {type="string"},new_text=new {type="string"}},required=new[]{"path","old_text","new_text"},additionalProperties=false}),
         Tool("process_status","Проверяет состояние процесса, запущенного лабораторией.",new {type="object",properties=new {pid=new {type="integer"}},required=new[]{"pid"},additionalProperties=false}),
         Tool("process_output","Читает новую порцию stdout и stderr фонового процесса.",new {type="object",properties=new {pid=new {type="integer"}},required=new[]{"pid"},additionalProperties=false}),
         Tool("process_stdin","Передаёт текст в stdin фонового процесса.",new {type="object",properties=new {pid=new {type="integer"},text=new {type="string"}},required=new[]{"pid","text"},additionalProperties=false}),

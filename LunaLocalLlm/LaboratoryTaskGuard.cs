@@ -56,7 +56,7 @@ public sealed class LaboratoryTaskGuard
         if(!RequiresMutation||SuccessfulMutation)return LaboratoryCompletionDecision.Accept;
         if(FailedMutation)return LaboratoryCompletionDecision.MutationFailed;
         if(JustifiedNoChange.IsMatch(content??string.Empty))return LaboratoryCompletionDecision.NoChangeRequired;
-        if(UsedReadOnlyTool&&!CorrectionIssued){CorrectionIssued=true;return LaboratoryCompletionDecision.RetryForMutation;}
+        if(!CorrectionIssued){CorrectionIssued=true;return LaboratoryCompletionDecision.RetryForMutation;}
         return LaboratoryCompletionDecision.MutationUnconfirmed;
     }
 

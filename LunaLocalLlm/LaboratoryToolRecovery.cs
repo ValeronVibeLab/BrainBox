@@ -2,20 +2,19 @@ namespace LunaLocalLlm;
 
 /// <summary>
 /// Decides whether a laboratory turn which reached the output limit may be
-/// retried without risking a duplicate file operation.  The retry is only
-/// valid before the first successful tool-call response of a turn.
+/// retried once before any tool call has been returned.
 /// </summary>
 public static class LaboratoryToolRecovery
 {
-    public static bool ShouldRetry(string? finishReason, int toolCallCount, bool toolWasRequired, bool retryAlreadyUsed)
+    public static bool ShouldRetry(string? finishReason, int toolCallCount, bool toolExpected, bool retryAlreadyUsed)
         => !retryAlreadyUsed
-           && toolWasRequired
+           && toolExpected
            && toolCallCount == 0
            && string.Equals(finishReason, "length", StringComparison.OrdinalIgnoreCase);
 
     public const string ImmediateToolInstruction =
-        "Немедленно сформируй корректный вызов одного из доступных инструментов для выполнения запроса. " +
-        "Не пиши объяснений, исходного кода и итогового ответа до вызова инструмента.";
+        "Продолжи запрос немедленно. Если для ответа нужен инструмент, сформируй корректный вызов; если инструмент не нужен, дай краткий итоговый ответ. " +
+        "Не заявляй об изменении файлов без успешного результата инструмента.";
 
     public const string RetryFailureMessage =
         "Модель не смогла сформировать вызов инструмента. Генерация остановлена после повторной попытки. " +

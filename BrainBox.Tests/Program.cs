@@ -76,6 +76,8 @@ var tests = new (string Name, Action Body)[]
 
 if(Environment.GetEnvironmentVariable("BRAINBOX_INTEGRATION_TESTS")=="1")
     tests=[..tests,("Laboratory autonomous environment integration",LaboratoryAutonomousEnvironmentIntegration)];
+if(Environment.GetEnvironmentVariable("BRAINBOX_REAL_AGENT_TESTS")=="1")
+    tests=[..tests,("Laboratory actual agent with local model",LaboratoryRealAgentIntegration)];
 
 var failed=0;
 foreach(var test in tests)
@@ -282,6 +284,9 @@ static void LaboratoryExpandedFiles()
         System.Text.Json.JsonElement Args(string json)=>System.Text.Json.JsonDocument.Parse(json).RootElement.Clone();
         True(!workspace.Execute("write_file",Args("{\"path\":\"a.txt\",\"content\":\"alpha\\nbeta\"}")).IsError,"write failed");
         var nested=Path.Combine(root,"nested");Directory.CreateDirectory(nested);File.WriteAllText(Path.Combine(nested,"child.txt"),"nested");
+        foreach(var service in new[]{".git",".venv","node_modules","bin","obj","__pycache__"}){var servicePath=Path.Combine(root,service);Directory.CreateDirectory(servicePath);File.WriteAllText(Path.Combine(servicePath,"marker.txt"),"service");}
+        Directory.CreateDirectory(Path.Combine(root,".github","workflows"));File.WriteAllText(Path.Combine(root,".github","workflows","ci.yml"),"workflow");
+        var overview=workspace.ListTree();True(!overview.Any(entry=>new[]{".git",".venv","node_modules","bin","obj","__pycache__"}.Any(service=>entry.Split(Path.DirectorySeparatorChar).Contains(service,StringComparer.OrdinalIgnoreCase))),"service directories leaked into project overview");True(overview.Any(entry=>entry.Contains(".github",StringComparison.OrdinalIgnoreCase)),"relevant hidden project configuration was hidden");
         var listing=workspace.Execute("list_files",Args("{\"path\":\"nested\"}"));True(!listing.IsError&&listing.Text.Contains("child.txt")&&!listing.Text.Contains("nested\\\\child.txt"),"scoped list_files path did not return relative entries");
         True(workspace.Execute("read_lines",Args("{\"path\":\"a.txt\",\"start_line\":2}")).Text.Contains("beta"),"range read failed");
         True(!workspace.Execute("replace_text",Args("{\"path\":\"a.txt\",\"old_text\":\"alpha\",\"new_text\":\"x\"}")).IsError,"replace_text failed to replace a unique fragment");
@@ -320,8 +325,64 @@ static void LaboratoryTaskGuardAutonomy()
     var mutation=new LaboratoryTaskGuard("Please fix the bug in the file.");
     True(mutation.EvaluateText("Here is how I would fix it.")==LaboratoryCompletionDecision.RetryForMutation,"mutation request did not receive its single correction");
     True(mutation.EvaluateText("I fixed it.")==LaboratoryCompletionDecision.MutationUnconfirmed,"second unsupported mutation claim was accepted");
+    var completed=new LaboratoryTaskGuard("Create the requested file.");
+    completed.RecordToolResult("write_file",false,"OK: file created",LaboratoryToolOutcome.SuccessChanged);
+    True(completed.EvaluateText("Done.")==LaboratoryCompletionDecision.Accept&&!completed.CorrectionIssued,"completed mutation triggered a correction");
+    var alreadyDone=new LaboratoryTaskGuard("Replace the project value with READY.");
+    True(alreadyDone.EvaluateText("The file already contains READY.")==LaboratoryCompletionDecision.NoChangeRequired&&!alreadyDone.CorrectionIssued,"already-satisfied task triggered a correction");
     var impossible=new LaboratoryTaskGuard("Исправь файл.");
     True(impossible.EvaluateText("Изменить невозможно: файл недоступен.")==LaboratoryCompletionDecision.NoChangeRequired,"justified refusal was forced to mutate");
+    var denied=new LaboratoryTaskGuard("Create a file by running a Python program.");
+    denied.RecordToolResult("run_process",true,"EXECUTION_DENIED: user rejected the process",LaboratoryToolOutcome.Denied);
+    True(denied.EvaluateText("I will try another way.")==LaboratoryCompletionDecision.ExecutionDenied,"user denial could be bypassed by corrective action");
+}
+
+static void LaboratoryRealAgentIntegration()
+{
+    var model=Environment.GetEnvironmentVariable("BRAINBOX_TEST_MODEL");True(!string.IsNullOrWhiteSpace(model)&&File.Exists(model),"BRAINBOX_TEST_MODEL must identify an existing GGUF");
+    var engineState=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","llama-process.json");
+    True(!File.Exists(engineState)&&System.Diagnostics.Process.GetProcessesByName("llama-server").Length==0,"another BrainBox/llama-server session is active; refusing to replace its engine state or load a second model");
+    var engine=new HybridModelEngine();var tempBase=Path.Combine(Path.GetTempPath(),"BrainBox-RealAgent-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(tempBase);
+    try
+    {
+        var profile=new ModelProfile{AutomaticContext=false,ContextSize=16384,MaxTokens=768,Temperature=0,Seed=42,BatchSize=512,MicroBatchSize=128};
+        engine.StartAsync(model!,profile).GetAwaiter().GetResult();True(engine.SupportsTools,"loaded llama-server template does not support tools");
+        (LaboratoryAgent Agent,LaboratoryWorkspace Workspace,string Root) Create(string name)
+        {
+            var root=Path.Combine(tempBase,name);var history=Path.Combine(tempBase,"history",name);
+            var workspace=new LaboratoryWorkspace(root,history);var agent=new LaboratoryAgent(engine,workspace){Enabled=true,CurrentModelName="Local integration model"};agent.ExecutionApprovalAsync=(_,_)=>Task.FromResult(false);return(agent,workspace,root);
+        }
+        var text=Create("TextOnly");
+        var answer=text.Agent.RunAsync([new ChatMessage("user","Сколько будет 2+2? Ответь кратко, инструменты не нужны.")],CancellationToken.None).GetAwaiter().GetResult();
+        True(text.Workspace.Operations.Count==0&&answer.Contains("4"),"plain text request did not complete without tools");
+
+        var fix=Create("FixFile");var calc=Path.Combine(fix.Root,"calc.py");File.WriteAllText(calc,"def divide(a, b):\n    return a * b\n");
+        var fixedAnswer=fix.Agent.RunAsync([new ChatMessage("user","Исправь ошибку в calc.py: divide должна делить a на b. Проверь результат повторным чтением и кратко сообщи итог.")],CancellationToken.None).GetAwaiter().GetResult();
+        True(File.ReadAllText(calc).Contains("return a / b"),"actual agent did not apply the requested fix");
+        True(fix.Workspace.Operations.Any(x=>x.Tool=="replace_text"&&x.Status=="Succeeded")&&fix.Workspace.Operations.Any(x=>x.Tool=="read_file"),"actual agent did not return a tool result into its next model turn");
+        True(!string.IsNullOrWhiteSpace(fixedAnswer),"actual agent returned no completion");
+
+        var missing=Create("ToolError");
+        var missingAnswer=missing.Agent.RunAsync([new ChatMessage("user","Вызови read_file ровно для missing.txt. После результата инструмента сообщи, что произошло; файл не создавай.")],CancellationToken.None).GetAwaiter().GetResult();
+        True(missing.Workspace.Operations.Any(x=>x.Tool=="read_file"&&x.Outcome=="NotFound")&&missingAnswer.Contains("missing.txt"),"actual agent did not handle a file tool error");
+
+        var already=Create("AlreadyDone");var ready=Path.Combine(already.Root,"ready.txt");File.WriteAllText(ready,"READY\n");
+        var alreadyAnswer=already.Agent.RunAsync([new ChatMessage("user","Замени WAITING на READY в ready.txt. Перед заменой проверь содержимое: оно уже READY. Если цель уже достигнута, не меняй файл и кратко сообщи.")],CancellationToken.None).GetAwaiter().GetResult();
+        True(File.ReadAllText(ready)=="READY\n"&&!already.Workspace.Operations.Any(x=>x.Tool is "replace_text" or "replace_file" or "write_file"),"already-satisfied task changed the file");
+        True(alreadyAnswer.Contains("не изменялись")||alreadyAnswer.Contains("уже"),"already-satisfied task was not reported accurately");
+
+        var denied=Create("Denied");var sentinel=Path.Combine(denied.Root,"sentinel.txt");
+        var deniedAnswer=denied.Agent.RunAsync([new ChatMessage("user","Используй именно run_process: executable python, arguments [\"-c\", \"from pathlib import Path; Path('sentinel.txt').write_text('started')\"], working_directory '.' . Запусти команду и сообщи результат.")],CancellationToken.None).GetAwaiter().GetResult();
+        True(denied.Workspace.Operations.Count(x=>x.Status=="Denied")==1&&!File.Exists(sentinel),"denied execution was retried or bypassed");
+        True(deniedAnswer.Contains("отклонил"),"denied execution was not reported to the user");
+
+        var cancelled=Create("Cancel");using var cancellation=new CancellationTokenSource();
+        var cancellationTask=cancelled.Agent.RunAsync([new ChatMessage("user","Подробно объясни, как работает цикл разработки и почему для больших проектов нужны планирование, тесты, ревью, контроль версий и документация. Дай длинный ответ с примерами.")],cancellation.Token);
+        Thread.Sleep(1200);cancellation.Cancel();
+        try{cancellationTask.GetAwaiter().GetResult();throw new InvalidOperationException("agent cancellation was ignored");}
+        catch(OperationCanceledException){True(cancelled.Workspace.Operations.Count==0,"cancelled generation executed a tool");}
+    }
+    finally{try{engine.StopAsync().GetAwaiter().GetResult();}finally{try{Directory.Delete(tempBase,true);}catch{}}}
 }
 
 static void LaboratoryShellBackground()

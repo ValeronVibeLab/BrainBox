@@ -8,7 +8,8 @@ public enum LaboratoryCompletionDecision
     RetryForMutation,
     NoChangeRequired,
     MutationFailed,
-    MutationUnconfirmed
+    MutationUnconfirmed,
+    ExecutionDenied
 }
 
 public sealed class LaboratoryTaskGuard
@@ -27,7 +28,7 @@ public sealed class LaboratoryTaskGuard
         RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
 
     static readonly Regex JustifiedNoChange=new(
-        @"(изменени\w*\s+не\s+(?:требу|нуж)|нет\s+необходимости\s+(?:измен|исправ)|уже\s+(?:исправ|коррект|соответств)|ошиб(?:ок|ки)\s+не\s+(?:обнаруж|найден)|изменить\s+невозможно|не\s+удалось\s+(?:изменить|записать)|не\s+могу\s+(?:изменить|записать)|no\s+changes?\s+(?:are\s+)?(?:needed|required)|already\s+correct|cannot\s+(?:change|modify|write))",
+        @"(изменени\w*\s+не\s+(?:требу|нуж)|нет\s+необходимости\s+(?:измен|исправ)|уже\s+(?:исправ|коррект|соответств|содержит|содержится|выполнен|выполнено|готов|готово|имеет|правильн\w*|есть)|ошиб(?:ок|ки)\s+не\s+(?:обнаруж|найден)|изменить\s+невозможно|не\s+удалось\s+(?:изменить|записать)|не\s+могу\s+(?:изменить|записать)|no\s+changes?\s+(?:are\s+)?(?:needed|required)|already\s+(?:correct|contains?|has|done|ready|exists)|cannot\s+(?:change|modify|write))",
         RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
 
     public bool RequiresMutation { get; }
@@ -36,6 +37,7 @@ public sealed class LaboratoryTaskGuard
     public bool SuccessfulMutation { get; private set; }
     public bool FailedMutation { get; private set; }
     public bool CorrectionIssued { get; private set; }
+    public bool ExecutionDenied { get; private set; }
     public string? LastMutationFailure { get; private set; }
 
     public LaboratoryTaskGuard(string latestUserRequest)=>RequiresMutation=DetectMutationRequest(latestUserRequest);
@@ -43,9 +45,10 @@ public sealed class LaboratoryTaskGuard
     public static bool DetectMutationRequest(string text)=>!string.IsNullOrWhiteSpace(text)&&!ReadOnlyRequest.IsMatch(text)&&MutationRequest.IsMatch(text);
     public static bool IsMutatingTool(string tool)=>MutatingTools.Contains(tool);
 
-    public void RecordToolResult(string tool,bool isError,string result)
+    public void RecordToolResult(string tool,bool isError,string result,LaboratoryToolOutcome? outcome=null)
     {
         UsedAnyTool=true;
+        if(outcome==LaboratoryToolOutcome.Denied){ExecutionDenied=true;return;}
         if(!IsMutatingTool(tool)){UsedReadOnlyTool=true;return;}
         if(isError){FailedMutation=true;LastMutationFailure=result;}
         else SuccessfulMutation=true;
@@ -53,6 +56,7 @@ public sealed class LaboratoryTaskGuard
 
     public LaboratoryCompletionDecision EvaluateText(string content)
     {
+        if(ExecutionDenied)return LaboratoryCompletionDecision.ExecutionDenied;
         if(!RequiresMutation||SuccessfulMutation)return LaboratoryCompletionDecision.Accept;
         if(FailedMutation)return LaboratoryCompletionDecision.MutationFailed;
         if(JustifiedNoChange.IsMatch(content??string.Empty))return LaboratoryCompletionDecision.NoChangeRequired;
@@ -64,8 +68,9 @@ public sealed class LaboratoryTaskGuard
     {
         var fact=decision switch
         {
-            LaboratoryCompletionDecision.NoChangeRequired=>"Файлы проекта не изменялись: модель сообщила, что изменение невозможно или не требуется.",
+            LaboratoryCompletionDecision.NoChangeRequired=>"Файлы проекта не изменялись: цель уже достигнута или модель обоснованно сообщила, что изменение невозможно либо не требуется.",
             LaboratoryCompletionDecision.MutationFailed=>$"Изменение файлов не выполнено: операция записи завершилась ошибкой{FailureSuffix()}.",
+            LaboratoryCompletionDecision.ExecutionDenied=>"Пользователь отклонил запрошенный запуск процесса. BrainBox завершил задание без автоматического повтора отклонённого запуска.",
             _=>"Изменения файлов не подтверждены: успешных операций записи не было."
         };
         return string.IsNullOrWhiteSpace(modelText)?$"[{fact}]":$"[{fact}]\n\nАнализ модели:\n{modelText.Trim()}";

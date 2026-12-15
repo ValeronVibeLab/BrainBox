@@ -53,6 +53,7 @@ public sealed class LaboratoryOperation
 public sealed class LaboratoryWorkspace
 {
     static readonly HashSet<string> AllowedExtensions=new(StringComparer.OrdinalIgnoreCase){".py",".txt",".md",".json",".cs",".xaml",".xml",".yml",".yaml",".js",".ts",".html",".css"};
+    static readonly HashSet<string> OverviewServiceDirectories=new(StringComparer.OrdinalIgnoreCase){".git",".hg",".svn",".venv","venv","env","node_modules","bin","obj","__pycache__",".pytest_cache",".mypy_cache",".ruff_cache",".tox",".next",".nuxt","build","dist","coverage","target"};
     public string RootPath { get; private set; }
     public string ProjectRootPath { get; private set; }
     public string WorkingDirectory { get; private set; }
@@ -115,7 +116,7 @@ public sealed class LaboratoryWorkspace
         {
             var directory=pending.Pop();foreach(var path in Directory.EnumerateFileSystemEntries(directory).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase))
             {
-                var attributes=File.GetAttributes(path);if((attributes&FileAttributes.ReparsePoint)!=0)continue;var isDirectory=(attributes&FileAttributes.Directory)!=0;
+                var attributes=File.GetAttributes(path);if((attributes&FileAttributes.ReparsePoint)!=0)continue;var isDirectory=(attributes&FileAttributes.Directory)!=0;if(isDirectory&&OverviewServiceDirectories.Contains(Path.GetFileName(path)))continue;
                 result.Add(Path.GetRelativePath(folder,path)+(isDirectory?Path.DirectorySeparatorChar.ToString():""));if(isDirectory)pending.Push(path);if(result.Count>=600)break;
             }
         }
@@ -557,8 +558,14 @@ public sealed class LaboratoryAgent
                 LaboratoryDiagnostics.Log($"tool completed: name={call.Name}, target={result.Target}, outcome={result.Outcome}, error_kind={result.ErrorKind??"n/a"}, state_changed={result.StateChanged?.ToString()??"unknown"}, exit_code={result.ExitCode?.ToString()??"n/a"}, resolved_path={result.ResolvedPath??"n/a"}, cwd={result.WorkingDirectory??"n/a"}, stdout_ref={result.StandardOutputReference??"n/a"}, stderr_ref={result.StandardErrorReference??"n/a"}, error={result.IsError}, result_chars={result.Text.Length}");
                 var repetitionWarning=actionMonitor.Observe(call.Name,call.Arguments.GetRawText(),result.Text,result.IsError);
                 if(repetitionWarning!=null){LaboratoryDiagnostics.Log($"agent progress warning: {repetitionWarning}");progressWarnings.Add(repetitionWarning);}
-                taskGuard.RecordToolResult(call.Name,result.IsError,result.Text);
+                taskGuard.RecordToolResult(call.Name,result.IsError,result.Text,result.Outcome);
                 workspace.RecordOperation(new LaboratoryOperation{CorrelationId=correlationId,RequestId=requestId,Actor="BrainBox",ModelName=modelName,Tool=call.Name,Status=result.Status??(result.IsError?"Failed":"Succeeded"),Outcome=result.Outcome.ToString(),ErrorKind=result.ErrorKind??(result.IsError?result.Outcome.ToString().ToLowerInvariant():null),ExitCode=result.ExitCode,ResolvedPath=result.ResolvedPath,WorkingDirectory=result.WorkingDirectory,StandardOutputReference=result.StandardOutputReference,StandardErrorReference=result.StandardErrorReference,StateChanged=result.StateChanged,Target=result.Target,Parameters=call.Arguments.GetRawText(),Result=result.Text,Before=result.Before,After=result.After,IsError=result.IsError});
+                if(result.Outcome==LaboratoryToolOutcome.Denied)
+                {
+                    LaboratoryDiagnostics.Log($"agent request stopped after user denied execution: tool={call.Name}, request_id={requestId}");
+                    StatusChanged?.Invoke(this,AppText.StatusIdle);
+                    return taskGuard.FormatFactualResult(LaboratoryCompletionDecision.ExecutionDenied,string.Empty);
+                }
                 var contextResult=result.Text.Length<=12_000?result.Text:result.Text[..6_000]+"\n[... середина вывода опущена; полная запись в журнале и файлах вывода ...]\n"+result.Text[^6_000..];
                 if(result.Text.Length>12_000)LaboratoryDiagnostics.Log($"tool result truncated for model: name={call.Name}, original_chars={result.Text.Length}, sent_chars={contextResult.Length}, correlation={correlationId}");
                 completedToolResults.Add(new {role="tool",tool_call_id=call.Id,content=contextResult});

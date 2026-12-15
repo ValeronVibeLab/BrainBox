@@ -5,6 +5,15 @@ param(
     [string]$WhisperRuntimeSource = (Join-Path $PSScriptRoot '..\WhisperRuntime')
 )
 $ErrorActionPreference='Stop'
+function Invoke-NativeCapture([string]$FilePath,[string[]]$Arguments){
+    $previous=$ErrorActionPreference
+    try{
+        $ErrorActionPreference='Continue'
+        $lines=@(& $FilePath @Arguments 2>&1)
+        $code=$LASTEXITCODE
+        return [pscustomobject]@{Output=(($lines|ForEach-Object{$_.ToString()}) -join "`n");ExitCode=$code}
+    }finally{$ErrorActionPreference=$previous}
+}
 $projectRoot=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if(Test-Path -LiteralPath $OutputPath){throw 'Choose a new output directory; an existing build is never deleted automatically.'}
 foreach($source in @($LlamaRuntimeSource,$VoiceRuntimeSource,$WhisperRuntimeSource)){
@@ -24,18 +33,18 @@ foreach($file in 'Release\whisper-cli.exe','ggml-base.bin'){
 }
 if(-not(Get-ChildItem -LiteralPath $LlamaRuntimeSource -File -Filter 'llama-server-impl.dll')){throw 'The llama-server implementation DLL is missing.'}
 if(-not(Get-ChildItem -LiteralPath $LlamaRuntimeSource -File -Filter 'ggml-cpu-*.dll')){throw 'The llama.cpp CPU backend DLLs are missing.'}
-$llamaVersion=& (Join-Path $LlamaRuntimeSource 'llama-server.exe') --version 2>&1
-if($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($llamaVersion -join ' '))){throw "llama-server compatibility check failed: $llamaVersion"}
+$llamaVersion=Invoke-NativeCapture (Join-Path $LlamaRuntimeSource 'llama-server.exe') @('--version')
+if($llamaVersion.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($llamaVersion.Output)){throw "llama-server compatibility check failed: $($llamaVersion.Output)"}
 $numpyMeta=Get-ChildItem -LiteralPath (Join-Path $VoiceRuntimeSource 'runtime\Lib\site-packages') -Directory -Filter 'numpy-*.dist-info' | Select-Object -First 1
 if(-not $numpyMeta -or -not(Select-String -LiteralPath (Join-Path $numpyMeta.FullName 'METADATA') -SimpleMatch 'Version: 2.5.4' -Quiet)){throw 'Voice runtime is incompatible: expected NumPy 2.5.4.'}
 $runtimePython=Join-Path $VoiceRuntimeSource 'runtime\python.exe'
 $runtimeVersion=& $runtimePython -I --version 2>&1
 if($LASTEXITCODE -ne 0 -or $runtimeVersion -notmatch 'Python 3\.14\.') {throw "Unexpected voice Python runtime: $runtimeVersion"}
-$voiceProbe=& $runtimePython -I -c "import numpy, onnxruntime; print('numpy='+numpy.__version__); print('onnxruntime='+onnxruntime.__version__)" 2>&1
-if($LASTEXITCODE -ne 0 -or ($voiceProbe -join ' ') -notmatch 'numpy=2\.5\.4'){throw "Voice runtime compatibility check failed: $voiceProbe"}
+$voiceProbe=Invoke-NativeCapture $runtimePython @('-I','-c',"import numpy, onnxruntime; print('numpy='+numpy.__version__); print('onnxruntime='+onnxruntime.__version__)")
+if($voiceProbe.ExitCode -ne 0 -or $voiceProbe.Output -notmatch 'numpy=2\.5\.4'){throw "Voice runtime compatibility check failed: $($voiceProbe.Output)"}
 $whisperExe=Join-Path $WhisperRuntimeSource 'Release\whisper-cli.exe'
-$whisperProbe=& $whisperExe --help 2>&1
-if($LASTEXITCODE -ne 0 -and -not($whisperProbe -join ' ' -match 'usage|help|model')){throw "Whisper runtime compatibility check failed: $whisperProbe"}
+$whisperProbe=Invoke-NativeCapture $whisperExe @('--help')
+if($whisperProbe.ExitCode -ne 0 -and $whisperProbe.Output -notmatch 'usage|help|model'){throw "Whisper runtime compatibility check failed: $($whisperProbe.Output)"}
 $dotnetRoot=Split-Path (Get-Command dotnet).Source -Parent
 foreach($file in 'LICENSE.txt','ThirdPartyNotices.txt'){
     if(-not(Test-Path -LiteralPath (Join-Path $dotnetRoot $file))){throw "Missing .NET notice source: $file"}

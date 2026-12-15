@@ -17,11 +17,11 @@ public sealed class LaboratoryActionMonitor
             .Where(x=>x.Contains("error",StringComparison.OrdinalIgnoreCase)||x.Contains("failed",StringComparison.OrdinalIgnoreCase)||x.Contains("Exception",StringComparison.OrdinalIgnoreCase))
             .TakeLast(3).Select(x=>x.Length>240?x[..240]:x);
         var signature=string.Join("|",diagnostic);
-        var fingerprint=$"{tool}\n{(isError&&signature.Length>0?signature:arguments+result)}";
+        var fingerprint=$"{tool}\n{arguments}\n{(isError&&signature.Length>0?signature:result)}";
         if(string.Equals(fingerprint,previousFingerprint,StringComparison.Ordinal))consecutiveRepeats++;
         else{previousFingerprint=fingerprint;consecutiveRepeats=1;}
         if(consecutiveRepeats==3||consecutiveRepeats>3&&consecutiveRepeats%10==0)
-            return $"repeated identical tool outcome: tool={tool}, failed={isError}, consecutive={consecutiveRepeats}, total_actions={TotalActions}";
+            return $"The same tool call with identical arguments has failed repeatedly (tool={tool}, consecutive={consecutiveRepeats}, total_actions={TotalActions}). Do not retry unchanged arguments. Inspect the error/output, change the path or strategy, or report the blocker.";
         return null;
     }
 }

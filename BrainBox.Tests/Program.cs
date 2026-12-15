@@ -75,7 +75,7 @@ var tests = new (string Name, Action Body)[]
 };
 
 if(Environment.GetEnvironmentVariable("BRAINBOX_INTEGRATION_TESTS")=="1")
-    tests=[..tests,("Laboratory autonomous environment integration",LaboratoryAutonomousEnvironmentIntegration)];
+    tests=[..tests,("Laboratory autonomous environment integration",LaboratoryAutonomousEnvironmentIntegration),("Python environment paths stay stable across sequential tool calls",LaboratoryPythonEnvironmentPathStability)];
 if(Environment.GetEnvironmentVariable("BRAINBOX_REAL_AGENT_TESTS")=="1")
     tests=[..tests,("Laboratory actual agent with local model",LaboratoryRealAgentIntegration)];
 
@@ -287,6 +287,7 @@ static void LaboratoryExpandedFiles()
         foreach(var service in new[]{".git",".venv","node_modules","bin","obj","__pycache__"}){var servicePath=Path.Combine(root,service);Directory.CreateDirectory(servicePath);File.WriteAllText(Path.Combine(servicePath,"marker.txt"),"service");}
         Directory.CreateDirectory(Path.Combine(root,".github","workflows"));File.WriteAllText(Path.Combine(root,".github","workflows","ci.yml"),"workflow");
         var overview=workspace.ListTree();True(!overview.Any(entry=>new[]{".git",".venv","node_modules","bin","obj","__pycache__"}.Any(service=>entry.Split(Path.DirectorySeparatorChar).Contains(service,StringComparer.OrdinalIgnoreCase))),"service directories leaked into project overview");True(overview.Any(entry=>entry.Contains(".github",StringComparison.OrdinalIgnoreCase)),"relevant hidden project configuration was hidden");
+        var rootAbsent=workspace.Execute("list_files",Args("{}"));var rootEmpty=workspace.Execute("list_files",Args("{\"path\":\"\"}"));var rootDot=workspace.Execute("list_files",Args("{\"path\":\".\"}"));True(!rootAbsent.IsError&&!rootEmpty.IsError&&!rootDot.IsError&&rootAbsent.Text==rootEmpty.Text&&rootAbsent.Text==rootDot.Text,"missing, empty and dot list_files paths did not resolve to the workspace root");
         var listing=workspace.Execute("list_files",Args("{\"path\":\"nested\"}"));True(!listing.IsError&&listing.Text.Contains("child.txt")&&!listing.Text.Contains("nested\\\\child.txt"),"scoped list_files path did not return relative entries");
         True(workspace.Execute("read_lines",Args("{\"path\":\"a.txt\",\"start_line\":2}")).Text.Contains("beta"),"range read failed");
         True(!workspace.Execute("replace_text",Args("{\"path\":\"a.txt\",\"old_text\":\"alpha\",\"new_text\":\"x\"}")).IsError,"replace_text failed to replace a unique fragment");
@@ -345,7 +346,7 @@ static void LaboratoryRealAgentIntegration()
     var engine=new HybridModelEngine();var tempBase=Path.Combine(Path.GetTempPath(),"BrainBox-RealAgent-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(tempBase);
     try
     {
-        var profile=new ModelProfile{AutomaticContext=false,ContextSize=16384,MaxTokens=768,Temperature=0,Seed=42,BatchSize=512,MicroBatchSize=128};
+        var profile=new ModelProfile{AutomaticContext=false,ContextSize=16384,MaxTokens=3072,Temperature=0,Seed=42,BatchSize=512,MicroBatchSize=128};
         engine.StartAsync(model!,profile).GetAwaiter().GetResult();True(engine.SupportsTools,"loaded llama-server template does not support tools");
         (LaboratoryAgent Agent,LaboratoryWorkspace Workspace,string Root) Create(string name)
         {
@@ -375,6 +376,26 @@ static void LaboratoryRealAgentIntegration()
         var deniedAnswer=denied.Agent.RunAsync([new ChatMessage("user","Используй именно run_process: executable python, arguments [\"-c\", \"from pathlib import Path; Path('sentinel.txt').write_text('started')\"], working_directory '.' . Запусти команду и сообщи результат.")],CancellationToken.None).GetAwaiter().GetResult();
         True(denied.Workspace.Operations.Count(x=>x.Status=="Denied")==1&&!File.Exists(sentinel),"denied execution was retried or bypassed");
         True(deniedAnswer.Contains("отклонил"),"denied execution was not reported to the user");
+
+        var snake=Create("SnakeGame");snake.Agent.ExecutionApprovalAsync=(_,_)=>Task.FromResult(true);
+        var snakeAnswer=snake.Agent.RunAsync([new ChatMessage("user","Создай в проекте snake_game завершённую игру «Змейка» на Python с Pygame. Она должна иметь окно 640x480, управление стрелками, рост при сборе еды, столкновения со стенами и собой и понятный перезапуск после проигрыша. Обеспечь проект собственным локальным виртуальным окружением и установи в него Pygame. Реализуй режим --self-test: он должен инициализировать Pygame и дисплей в headless-режиме, штатно закрыть их, напечатать SMOKE_TEST_OK и завершиться с кодом 0, не входя в игровой цикл. Выполни такой smoke test и сообщи точный результат. Сам выбери нужные инструменты и порядок действий; не изменяй файлы вне рабочей области.")],CancellationToken.None).GetAwaiter().GetResult();
+        var snakeProject=Path.Combine(snake.Root,"snake_game");var snakeEnvironment=Path.Combine(snakeProject,".venv");var snakePython=Path.Combine(snakeEnvironment,"Scripts","python.exe");var snakeSource=Path.Combine(snakeProject,"snake_game.py");
+        True(File.Exists(snakePython)&&File.Exists(snakeSource),"Qwen did not create the Snake project and local environment: "+snakeAnswer);
+        var environmentOperations=snake.Workspace.Operations.Where(x=>x.Tool=="python_environment").ToArray();var stablePaths=new List<string>();var installedPygame=false;var agentSmokePassed=false;
+        foreach(var operation in environmentOperations)
+        {
+            using var parameters=System.Text.Json.JsonDocument.Parse(operation.Parameters);
+            if(parameters.RootElement.TryGetProperty("project_path",out var projectValue)&&projectValue.GetString()=="snake_game")stablePaths.Add(operation.ResolvedPath??operation.Target);
+            if(parameters.RootElement.TryGetProperty("action",out var actionValue)&&actionValue.GetString()=="install"&&parameters.RootElement.TryGetProperty("packages",out var packagesValue)&&packagesValue.EnumerateArray().Any(x=>string.Equals(x.GetString(),"pygame",StringComparison.OrdinalIgnoreCase)))installedPygame=!operation.IsError&&operation.ExitCode==0;
+            if(parameters.RootElement.TryGetProperty("action",out actionValue)&&actionValue.GetString()=="run"&&parameters.RootElement.TryGetProperty("arguments",out var runArgs)&&runArgs.EnumerateArray().Any(x=>x.GetString()=="--self-test"))agentSmokePassed=!operation.IsError&&operation.ExitCode==0&&operation.Result.Contains("SMOKE_TEST_OK",StringComparison.Ordinal);
+        }
+        True(stablePaths.Count>=2&&stablePaths.All(x=>Path.GetFullPath(x)==Path.GetFullPath(snakeEnvironment)),"repeated python_environment project_path calls drifted: "+string.Join(";",stablePaths));
+        True(!Directory.Exists(Path.Combine(snakeProject,"snake_game",".venv"))&&!Directory.Exists(Path.Combine(snakeProject,"snake_game","snake_game",".venv")),"Snake workflow accumulated project_path nesting");
+        True(installedPygame,"Qwen did not successfully install Pygame through the project environment tool");
+        if(!agentSmokePassed)throw new InvalidOperationException("Qwen did not complete the requested Pygame --self-test; inspect the recorded tool sequence: "+snakeAnswer);
+        LaboratoryToolResult SnakeRun(string json){using var args=System.Text.Json.JsonDocument.Parse(json);return snake.Workspace.ExecuteAsync("python_environment",args.RootElement,new LaboratoryProcessRunner(snake.Root),snake.Agent.ExecutionApprovalAsync,CancellationToken.None,false).GetAwaiter().GetResult();}
+        var importCheck=SnakeRun(System.Text.Json.JsonSerializer.Serialize(new{action="run",project_path="snake_game",arguments=new[]{"-c","import pygame; print('PYGAME_VERSION='+pygame.version.ver)"}}));True(!importCheck.IsError&&importCheck.ExitCode==0&&importCheck.Text.Contains("PYGAME_VERSION="),"Pygame import was not independently confirmed: "+importCheck.Text);
+        var smokeCheck=SnakeRun(System.Text.Json.JsonSerializer.Serialize(new{action="run",project_path="snake_game",arguments=new[]{"snake_game.py","--self-test"}}));True(!smokeCheck.IsError&&smokeCheck.ExitCode==0&&smokeCheck.Text.Contains("SMOKE_TEST_OK"),"created Snake program did not pass its smoke test: "+smokeCheck.Text);
 
         var cancelled=Create("Cancel");using var cancellation=new CancellationTokenSource();
         var cancellationTask=cancelled.Agent.RunAsync([new ChatMessage("user","Подробно объясни, как работает цикл разработки и почему для больших проектов нужны планирование, тесты, ревью, контроль версий и документация. Дай длинный ответ с примерами.")],cancellation.Token);
@@ -486,12 +507,14 @@ static void LaboratoryEnvironmentPassportTest()
 static void LaboratoryProgressWarning()
 {
     var monitor=new LaboratoryActionMonitor();
-    True(monitor.Observe("run_process","attempt A","ERROR: build failed",true)==null,"first failure warned");
+    const string sameArguments="{\"executable\":\"python\",\"arguments\":[\"missing.py\"]}";
+    True(monitor.Observe("run_process",sameArguments,"ERROR: build failed",true)==null,"first failure warned");
     True(monitor.Observe("process_status","pid 1","STATUS: Running",false)==null,"polling warned");
-    True(monitor.Observe("run_process","attempt B","ERROR: build failed",true)==null,"second failure warned");
-    True(monitor.Observe("run_process","attempt C","ERROR: build failed",true)!=null,"repeat failure not detected");
+    True(monitor.Observe("run_process",sameArguments,"ERROR: build failed",true)==null,"second failure warned");
+    var warning=monitor.Observe("run_process",sameArguments,"ERROR: build failed",true);True(warning is not null&&warning.Contains("Do not retry unchanged arguments",StringComparison.Ordinal)&&warning.Contains("change the path or strategy",StringComparison.Ordinal),"repeat failure did not provide actionable diagnostics");
+    True(monitor.Observe("run_process","{\"executable\":\"python\",\"arguments\":[\"other.py\"]}","ERROR: build failed",true)==null,"changed arguments were treated as the same failed action");
     True(monitor.Observe("write_file","file A","OK",false)==null,"success warned");
-    True(monitor.Observe("run_process","attempt D","ERROR: build failed",true)==null,"progress did not reset warning");
+    True(monitor.Observe("run_process",sameArguments,"ERROR: build failed",true)==null,"progress did not reset warning");
 }
 
 static void LaboratoryProcessAccessCombinations()
@@ -514,7 +537,7 @@ static void LaboratoryToolHelpAndPythonEnvironment()
 {
     WithLaboratory((root,history)=>
     {
-        var workspace=new LaboratoryWorkspace(root,history);var project=Path.Combine(root,"Проект с пробелом");Directory.CreateDirectory(project);var runner=new LaboratoryProcessRunner(root);var approve=new Func<LaboratoryExecutionRequest,CancellationToken,Task<bool>>((_,_)=>Task.FromResult(true));
+        var workspace=new LaboratoryWorkspace(root,history);var project=Path.Combine(root,"Проект с пробелом");var runner=new LaboratoryProcessRunner(root);var approve=new Func<LaboratoryExecutionRequest,CancellationToken,Task<bool>>((_,_)=>Task.FromResult(true));
         LaboratoryToolResult Execute(string name,string json)
         {using var args=System.Text.Json.JsonDocument.Parse(json);runner.SetRootPath(workspace.RootPath);return workspace.ExecuteAsync(name,args.RootElement,runner,approve,CancellationToken.None,true).GetAwaiter().GetResult();}
         var discover=Execute("python_environment","""{"action":"discover"}""");
@@ -529,16 +552,50 @@ static void LaboratoryToolHelpAndPythonEnvironment()
             var blocked=workspace.ExecuteAsync("tool_help",blockedArgs.RootElement,runner,approve,CancellationToken.None,true).GetAwaiter().GetResult();
             True(blocked.IsError&&blocked.Outcome==LaboratoryToolOutcome.Blocked,"workspace restriction was bypassed by tool_help/full access");
         }
-        var help=Execute("tool_help","""{"executable":"uv.exe","topic":"venv"}""");
+        var help=Execute("tool_help","""{"executable":"uv","topic":"venv"}""");
         True(!help.IsError&&help.Text.Contains("--python")&&help.ExitCode==0,"uv help missing expected options");
-        var create=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="create",project_path=Path.GetFileName(project),python_version="3.12"}));
+        True(help.Text.Length<5000&&help.Text.Contains("FULL_OUTPUT_FILE:")&&help.StandardOutputReference is not null&&File.Exists(help.StandardOutputReference),"tool_help context was not shortened or full output was not preserved");
+        True(help.StandardOutput!.Length>3000&&new FileInfo(help.StandardOutputReference!).Length>=help.StandardOutput.Length,"tool_help did not exercise a large help response");
+        var projectPath=Path.GetFileName(project);
+        var madeDirectory=workspace.Execute("create_directory",System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{path=projectPath})).RootElement);
+        True(!madeDirectory.IsError&&Directory.Exists(project),"project directory was not created");
+        var create=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="create",project_path=projectPath,python_version="3.12"}));
         var python=Path.Combine(project,".venv","Scripts","python.exe");True(!create.IsError&&File.Exists(python)&&create.Outcome==LaboratoryToolOutcome.SuccessChanged,"project venv was not created: "+create.Text);
-        var repeatCreate=Execute("python_environment","""{"action":"create"}""");True(!repeatCreate.IsError&&repeatCreate.Outcome==LaboratoryToolOutcome.AlreadyExists&&repeatCreate.StateChanged==false,"existing venv create did not report unchanged state");
-        var install=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="install",packages=new[]{"colorama"}}));
+        var expectedEnvironment=Path.GetFullPath(Path.Combine(project,".venv"));Equal(expectedEnvironment,create.ResolvedPath!);Equal(project,workspace.ProjectRootPath);
+        var repeatCreate=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="create",project_path=projectPath}));True(!repeatCreate.IsError&&repeatCreate.Outcome==LaboratoryToolOutcome.AlreadyExists&&repeatCreate.StateChanged==false,"repeated explicit project_path nested the venv or reported a change");Equal(expectedEnvironment,repeatCreate.ResolvedPath!);Equal(project,workspace.ProjectRootPath);
+        var install=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="install",project_path=projectPath,packages=new[]{"colorama"}}));
         True(!install.IsError,"dependency installation failed: "+install.Text);
-        var run=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="run",arguments=new[]{"-c","import os,sys,colorama; print(sys.executable); print('CWD='+os.getcwd()); print('environment-ok')"}}));
-        True(!run.IsError&&run.Text.Contains("environment-ok")&&run.Text.Contains(Path.Combine(project,".venv"))&&run.Text.Contains("CWD="+project),"project interpreter/cwd was not used: "+run.Text);
-        var check=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="check"}));True(!check.IsError&&check.Text.Contains("EXECUTABLE=")&&check.Text.Contains("CWD="+project),"python check omitted resolved interpreter/cwd: "+check.Text);
+        Equal(expectedEnvironment,install.ResolvedPath!);Equal(project,workspace.ProjectRootPath);
+        var runDirectory=Path.Combine(project,"run-area");Directory.CreateDirectory(runDirectory);
+        var run=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="run",project_path=projectPath,working_directory="run-area",arguments=new[]{"-c","import os,sys,colorama; print(sys.executable); print('CWD='+os.getcwd()); print('environment-ok')"}}));
+        True(!run.IsError&&run.Text.Contains("environment-ok")&&run.Text.Contains(expectedEnvironment)&&run.Text.Contains("CWD="+runDirectory),"project interpreter/cwd was not used: "+run.Text);Equal(expectedEnvironment,run.ResolvedPath!);Equal(project,workspace.ProjectRootPath);
+        var check=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="check",project_path=projectPath}));True(!check.IsError&&check.Text.Contains("EXECUTABLE=")&&check.Text.Contains("CWD="+project),"repeat environment discovery did not report interpreter/cwd: "+check.Text);Equal(expectedEnvironment,check.ResolvedPath!);Equal(project,workspace.ProjectRootPath);
+        var secondInstall=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="install",project_path=projectPath,packages=new[]{"colorama"}}));True(!secondInstall.IsError&&secondInstall.ExitCode==0,"repeat dependency installation failed: "+secondInstall.Text);Equal(expectedEnvironment,secondInstall.ResolvedPath!);Equal(project,workspace.ProjectRootPath);
+        var nestedWrong=Path.Combine(project,"Проект с пробелом",".venv");var doublyNestedWrong=Path.Combine(project,"Проект с пробелом","Проект с пробелом",".venv");True(!Directory.Exists(nestedWrong)&&!Directory.Exists(doublyNestedWrong),"cumulative project_path nesting reappeared");
+        foreach(var reference in new[]{help.StandardOutputReference,help.StandardErrorReference}.Where(x=>!string.IsNullOrWhiteSpace(x)))try{File.Delete(reference!);}catch{}
+    });
+}
+
+static void LaboratoryPythonEnvironmentPathStability()
+{
+    WithLaboratory((root,history)=>
+    {
+        var workspace=new LaboratoryWorkspace(root,history);var runner=new LaboratoryProcessRunner(root);var approve=new Func<LaboratoryExecutionRequest,CancellationToken,Task<bool>>((_,_)=>Task.FromResult(true));
+        LaboratoryToolResult Execute(string json)
+        {using var args=System.Text.Json.JsonDocument.Parse(json);runner.SetRootPath(workspace.RootPath);return workspace.ExecuteAsync("python_environment",args.RootElement,runner,approve,CancellationToken.None,false).GetAwaiter().GetResult();}
+        var discover=Execute("""{"action":"discover"}""");True(!discover.IsError&&discover.ExitCode==0,"python discovery failed: "+discover.Text);
+        const string projectName="snake_game";var project=Path.Combine(root,projectName);var created=workspace.Execute("create_directory",System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{path=projectName})).RootElement);True(!created.IsError&&Directory.Exists(project),"project directory create failed");
+        var expectedEnvironment=Path.GetFullPath(Path.Combine(project,".venv"));
+        LaboratoryToolResult SameProject(string action,Dictionary<string,object?> extra)
+        {var values=new Dictionary<string,object?>(extra){{"action",action},{"project_path",projectName}};return Execute(System.Text.Json.JsonSerializer.Serialize(values));}
+        var create=SameProject("create",new Dictionary<string,object?>{{"python_version","3.12"}});True(!create.IsError&&create.Outcome==LaboratoryToolOutcome.SuccessChanged&&create.ResolvedPath==expectedEnvironment,"venv create resolved an unstable path: "+create.Text);
+        var install=SameProject("install",new Dictionary<string,object?>{{"packages",new[]{"colorama"}}});True(!install.IsError&&install.ResolvedPath==expectedEnvironment,"dependency install resolved an unstable path: "+install.Text);
+        var check=SameProject("check",new Dictionary<string,object?>());True(!check.IsError&&check.ResolvedPath==expectedEnvironment&&check.Text.Contains(expectedEnvironment),"re-discovered interpreter path changed: "+check.Text);
+        var runArea=Path.Combine(project,"run-area");Directory.CreateDirectory(runArea);
+        var run=SameProject("run",new Dictionary<string,object?>{{"working_directory","run-area"},{"arguments",new[]{"-c","import colorama,os,sys; print(sys.executable); print(os.getcwd())"}}});True(!run.IsError&&run.ResolvedPath==expectedEnvironment&&run.Text.Contains(runArea),"run cwd changed project or environment base: "+run.Text);
+        var repeatInstall=SameProject("install",new Dictionary<string,object?>{{"packages",new[]{"colorama"}}});True(!repeatInstall.IsError&&repeatInstall.ResolvedPath==expectedEnvironment,"repeat dependency install drifted: "+repeatInstall.Text);
+        True(workspace.ProjectRootPath==project&&File.Exists(Path.Combine(expectedEnvironment,"Scripts","python.exe")),"project/environment root changed during sequence");
+        True(!Directory.Exists(Path.Combine(project,projectName,".venv"))&&!Directory.Exists(Path.Combine(project,projectName,projectName,".venv")),"same project_path accumulated nested directories");
     });
 }
 

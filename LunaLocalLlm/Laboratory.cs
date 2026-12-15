@@ -110,7 +110,8 @@ public sealed class LaboratoryWorkspace
     void SetHistoryWarning(string warning){HistoryWarning=warning;LaboratoryDiagnostics.Log(warning);Changed?.Invoke(this,EventArgs.Empty);}
     public IReadOnlyList<string> ListTree(string? relativePath=null)
     {
-        var folder=LaboratoryPathResolver.ResolveDirectory(relativePath??".",RootPath,ExecutionContext(),true);
+        var folderPath=string.IsNullOrWhiteSpace(relativePath)?".":relativePath;
+        var folder=LaboratoryPathResolver.ResolveDirectory(folderPath,RootPath,ExecutionContext(),true);
         var result=new List<string>();var pending=new Stack<string>();pending.Push(folder);
         while(pending.Count>0&&result.Count<600)
         {
@@ -130,7 +131,7 @@ public sealed class LaboratoryWorkspace
         {
             var result=name switch
             {
-                "list_files"=>new LaboratoryToolResult(JsonSerializer.Serialize(ListTree(OptionalString(arguments,"path")??".")),OptionalString(arguments,"path")??"."),
+                "list_files"=>ListFiles(arguments),
                 "read_file"=>ReadFile(arguments),
                 "write_file"=>WriteFile(arguments),
                 "replace_text"=>ReplaceText(arguments),
@@ -159,6 +160,11 @@ public sealed class LaboratoryWorkspace
         catch(InvalidOperationException ex){var blocked=ex.Message.Contains("outside",StringComparison.OrdinalIgnoreCase)||ex.Message.Contains("restricted",StringComparison.OrdinalIgnoreCase)||ex.Message.Contains("symbolic",StringComparison.OrdinalIgnoreCase)||ex.Message.Contains("junction",StringComparison.OrdinalIgnoreCase)||ex.Message.Contains("extension",StringComparison.OrdinalIgnoreCase)||ex.Message.Contains("not allowed",StringComparison.OrdinalIgnoreCase);return new LaboratoryToolResult($"ERROR: {ex.Message}",TryTarget(arguments),IsError:true,Status:blocked?"Blocked":"InvalidArguments"){ExplicitOutcome=blocked?LaboratoryToolOutcome.Blocked:LaboratoryToolOutcome.InvalidArguments};}
         catch(Exception ex){return new($"ERROR: {ex.Message}",TryTarget(arguments),IsError:true,Status:"Failed"){ExplicitOutcome=LaboratoryToolOutcome.Failed};}
     }
+    LaboratoryToolResult ListFiles(JsonElement arguments)
+    {
+        var path=OptionalString(arguments,"path");if(string.IsNullOrWhiteSpace(path))path=".";
+        return new LaboratoryToolResult(JsonSerializer.Serialize(ListTree(path)),path);
+    }
     public async Task<LaboratoryToolResult> ExecuteAsync(string name,JsonElement arguments,LaboratoryProcessRunner runner,Func<LaboratoryExecutionRequest,CancellationToken,Task<bool>>? approval,CancellationToken token,bool fullAccess=false)
     {
         if(name is not ("tool_help" or "python_environment"))return Execute(name,arguments);
@@ -168,12 +174,12 @@ public sealed class LaboratoryWorkspace
         if(command.Error is not null)return command.Error with{ResolvedPath=command.Error.ResolvedPath??command.EnvironmentPath,WorkingDirectory=command.WorkingDirectory};
         if(name=="python_environment")
         {
-            try{ProjectRootPath=LaboratoryPathResolver.ResolveDirectory(OptionalString(arguments,"project_path")??".",context.ProjectRoot,context,true);WorkingDirectory=command.WorkingDirectory;EnvironmentRoot=command.EnvironmentPath;context=ExecutionContext(fullAccess);}
+            try{var projectInput=OptionalString(arguments,"project_path");ProjectRootPath=LaboratoryPathResolver.ResolveDirectory(string.IsNullOrWhiteSpace(projectInput)?".":projectInput,context.WorkspaceRoot,context,true);WorkingDirectory=command.WorkingDirectory;EnvironmentRoot=command.EnvironmentPath;context=ExecutionContext(fullAccess);}
             catch(Exception error){return new LaboratoryToolResult($"ERROR: {error.Message}",OptionalString(arguments,"project_path")??".",IsError:true,Status:"Blocked"){ExplicitOutcome=LaboratoryToolOutcome.Blocked};}
         }
         using var request=JsonDocument.Parse(JsonSerializer.Serialize(new{executable=command.Executable,arguments=command.Arguments,working_directory=command.WorkingDirectory,timeout_seconds=command.TimeoutSeconds}));
         var result=await runner.RunAsync(request.RootElement,approval,token,fullAccess,context.RestrictToWorkspace,context).ConfigureAwait(false);
-        var output=name=="tool_help"&&!result.IsError?$"HELP_FOR: {command.Executable}\n{result.Text}":result.Text;
+        var output=name=="tool_help"?FormatToolHelpResult(command.Executable,result):result.Text;
         var outcome=result.Outcome;bool? changed=result.StateChanged;
         if(!result.IsError&&result.ExitCode==0)
         {
@@ -204,17 +210,16 @@ public sealed class LaboratoryWorkspace
             if(!known.TryGetValue(helpExecutable,out var helpArgs)&&!known.TryGetValue(Path.GetFileNameWithoutExtension(helpExecutable),out helpArgs))return ("",[],context.WorkingDirectory,8,null,new LaboratoryToolResult($"Unsupported help target '{helpExecutable}'. Use run_process with the program's documented help switch.",helpExecutable,IsError:true,Status:"Blocked"){ExplicitOutcome=LaboratoryToolOutcome.Blocked});
             return (helpExecutable,helpArgs,context.WorkingDirectory,8,null,null);
         }
-        var action=Required(args,"action");var projectInput=OptionalString(args,"project_path")??".";
+        var action=Required(args,"action");var projectInput=OptionalString(args,"project_path");if(string.IsNullOrWhiteSpace(projectInput))projectInput=".";
         string project;string environment;string cwd;
         try
         {
-            project=LaboratoryPathResolver.ResolveDirectory(projectInput,context.ProjectRoot,context,true);
-            var inheritedEnvironment=context.EnvironmentRoot is not null&&LaboratoryPathResolver.IsWithin(context.EnvironmentRoot,project,OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal)?context.EnvironmentRoot:null;
-            var environmentInput=OptionalString(args,"environment_path")??OptionalString(args,"path")??inheritedEnvironment??Path.Combine(project,".venv");
+            project=LaboratoryPathResolver.ResolveDirectory(projectInput,context.WorkspaceRoot,context,true);
+            var environmentInput=OptionalString(args,"environment_path");if(string.IsNullOrWhiteSpace(environmentInput))environmentInput=OptionalString(args,"path");if(string.IsNullOrWhiteSpace(environmentInput))environmentInput=Path.Combine(project,".venv");
             environment=LaboratoryPathResolver.Resolve(environmentInput,project,context.WorkspaceRoot,context.RestrictToWorkspace);
             var comparison=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
             if(context.RestrictToWorkspace&&!LaboratoryPathResolver.IsWithin(environment,project,comparison))throw new InvalidOperationException("environment_path must stay inside the project root");
-            cwd=LaboratoryPathResolver.ResolveDirectory(OptionalString(args,"working_directory")??project,project,context,true);
+            var requestedCwd=OptionalString(args,"working_directory");cwd=LaboratoryPathResolver.ResolveDirectory(string.IsNullOrWhiteSpace(requestedCwd)?project:requestedCwd,project,context,true);
         }
         catch(Exception error){return ("",[],context.WorkingDirectory,1,null,new LaboratoryToolResult($"ERROR: {error.Message}",projectInput,IsError:true,Status:"Blocked"));}
         var python=Path.Combine(environment,"Scripts","python.exe");var version=OptionalString(args,"python_version");var timeout=OptionalPositive(args,"timeout_seconds",600);
@@ -238,6 +243,17 @@ public sealed class LaboratoryWorkspace
             default:return ("",[],cwd,timeout,environment,new LaboratoryToolResult("ERROR: action must be discover, create, install, check or run",action,IsError:true,Status:"InvalidArguments"));
         }
         return (executable,commandArgs,cwd,timeout,environment,null);
+    }
+    static string FormatToolHelpResult(string executable,LaboratoryToolResult result)
+    {
+        const int stdoutLimit=3000,stderrLimit=700;
+        static string Preview(string? text,int limit)=>string.IsNullOrEmpty(text)?"(empty)":text.Length<=limit?text:text[..limit]+"\n[preview truncated; full output is saved separately]";
+        var stdout=Preview(result.StandardOutput,stdoutLimit);var stderr=Preview(result.StandardError,stderrLimit);
+        var response=new StringBuilder().AppendLine($"HELP_FOR: {executable}").AppendLine($"STATUS: {result.Status??(result.IsError?"Failed":"Succeeded")}").AppendLine($"EXIT_CODE: {result.ExitCode?.ToString()??"not available"}").AppendLine($"WORKING_DIRECTORY: {result.WorkingDirectory??"not available"}").AppendLine("HELP_OUTPUT_PREVIEW:").AppendLine(stdout);
+        if(result.IsError)response.AppendLine("ERROR_DETAILS:").AppendLine(stderr);
+        if(!string.IsNullOrWhiteSpace(result.StandardOutputReference))response.AppendLine($"FULL_OUTPUT_FILE: {result.StandardOutputReference}");
+        if(!string.IsNullOrWhiteSpace(result.StandardErrorReference))response.AppendLine($"FULL_ERROR_FILE: {result.StandardErrorReference}");
+        return response.ToString().TrimEnd();
     }
     LaboratoryToolResult NormalizeResult(string name,JsonElement args,LaboratoryToolResult result)
     {
@@ -624,6 +640,6 @@ public sealed class LaboratoryAgent
         Tool("stop_process","Останавливает запущенный лабораторией процесс.",new {type="object",properties=new {pid=new {type="integer"}},required=new[]{"pid"},additionalProperties=false}),
         Tool("run_process","Запускает команду. working_directory задаёт cwd (относительный путь от корня проекта или абсолютный путь внутри рабочей области при ограничении папкой). Для CMD/PowerShell используй executable и отдельные элементы arguments. При включённом ограничении доступны доверенные интерпретаторы и .exe проекта; иначе доступны установленные программы и абсолютные пути. background=true возвращает PID; затем process_status, process_output, process_stdin, stop_process. Без полного доступа запуск подтверждается пользователем.",new {type="object",properties=new {executable=new {type="string"},arguments=new {type="array",items=new {type="string"}},working_directory=new {type="string"},timeout_seconds=new {type="integer"},background=new {type="boolean"},stdin=new {type="string"},environment=new {type="object",additionalProperties=new {type="string"}}},required=new[]{"executable"},additionalProperties=false}),
         Tool("tool_help","Запускает справку известной программы через тот же контролируемый процессный маршрут, что и run_process. Укажи executable и при необходимости topic. Рабочая директория по умолчанию — workspace root; команда может потребовать подтверждение и доступность в текущем режиме доступа.",new {type="object",properties=new {executable=new {type="string"},topic=new {type="string"}},required=new[]{"executable"},additionalProperties=false}),
-        Tool("python_environment","Управляет Python-окружением проекта через uv с теми же правилами запуска и подтверждения, что run_process. project_path выбирает вложенный проект; environment_path задаёт путь venv (по умолчанию <project>/.venv; старый path остаётся алиасом); working_directory задаёт cwd для run/check. discover перечисляет интерпретаторы; create создаёт venv; install ставит packages; check сообщает точные python, версию и cwd; run передаёт arguments напрямую python без shell.",new {type="object",properties=new {action=new {type="string",@enum=new[]{"discover","create","install","check","run"}},project_path=new {type="string"},environment_path=new {type="string"},path=new {type="string"},working_directory=new {type="string"},timeout_seconds=new {type="integer"},python_version=new {type="string"},packages=new {type="array",items=new {type="string"}},arguments=new {type="array",items=new {type="string"}}},required=new[]{"action"},additionalProperties=false})};
+        Tool("python_environment","Управляет Python-окружением проекта через uv с теми же правилами запуска и подтверждения, что run_process. project_path выбирает каталог относительно неизменного workspace root (по умолчанию корень workspace); повторный вызов с тем же путём всегда указывает на тот же проект. environment_path необязателен и задаёт путь относительно project root; по умолчанию используется <project>/.venv. Старый параметр path сохранён как алиас environment_path. working_directory задаёт cwd относительно project root для run/check и не меняет базу последующих путей. discover перечисляет интерпретаторы; create создаёт venv; install ставит packages; check сообщает точные python, версию и cwd; run передаёт arguments напрямую python без shell.",new {type="object",properties=new {action=new {type="string",@enum=new[]{"discover","create","install","check","run"}},project_path=new {type="string"},environment_path=new {type="string"},path=new {type="string"},working_directory=new {type="string"},timeout_seconds=new {type="integer"},python_version=new {type="string"},packages=new {type="array",items=new {type="string"}},arguments=new {type="array",items=new {type="string"}}},required=new[]{"action"},additionalProperties=false})};
     static object Tool(string name,string description,object parameters)=>new {type="function",function=new {name,description,parameters}};
 }

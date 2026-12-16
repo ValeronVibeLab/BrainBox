@@ -13,7 +13,7 @@ internal static class ReflectiveChecks
             var engine=new HybridModelEngine();engine.UseDiagnosticClient(http);
             string ws=Path.Combine(root,"reflective-work-"+fail);Directory.CreateDirectory(ws);
             var agent=new LaboratoryAgent(engine,new LaboratoryWorkspace(ws,Path.Combine(root,"reflective-ops")))
-                {ContextMode=AgentContextMode.ReflectiveAgent,ReflectiveInterval=5,ReflectiveArchiveRoot=Path.Combine(root,"reflective-runs")};
+                {ContextMode=AgentContextMode.ReflectiveAgent,ReflectiveInterval=5,ReflectiveArchiveRoot=Path.Combine(root,"reflective-runs"),MemoryModules=LegacyReflectiveOptions()};
             bool stopped=false;
             try{await agent.RunAsync([new ChatMessage("user","Inspect workspace")],CancellationToken.None);}
             catch(FormatException){stopped=true;}
@@ -29,6 +29,12 @@ internal static class ReflectiveChecks
         invalid=false;try{plan.Accept(Document("Pending",[],"Easier"));}catch(FormatException){invalid=true;}
         if(!invalid)throw new Exception("Criterion changed without reason");
         Console.WriteLine("PASS: Reflective structured plans, evidence, five iterations, automatic completion and failure boundary.");
+    }
+    internal static MemoryModuleOptions LegacyReflectiveOptions()
+    {
+        var options=new MemoryModuleOptions{Context=ContextStrategy.CurrentCycle,PeriodicAnalysis=true,AnalysisBeforeCompletion=true,TaskProgress=true,CompletionCriteria=true,VerifyEvidence=true,AutomaticCompletion=true};
+        options.Sections["Knowledge"]=true;options.Sections["Progress"]=true;options.Sections["Completion Criteria"]=true;options.Sections["Next Action"]=true;
+        return options;
     }
 }
 sealed class ReflectiveScript(bool fail):HttpMessageHandler

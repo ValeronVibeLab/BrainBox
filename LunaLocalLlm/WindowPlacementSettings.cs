@@ -14,15 +14,36 @@ public sealed class WindowPlacementSettings
     public double Width { get; set; }
     public double Height { get; set; }
     public bool Maximized { get; set; }
+    public double MainSplitRatio {get;set;}=0.55;
+    public double JournalSplitRatio {get;set;}=0.57;
+    public bool SidebarVisible {get;set;}=true;
+    public double SidebarWidth {get;set;}=204;
+    readonly string? auxiliaryKey;
+    public WindowPlacementSettings(){}
+    WindowPlacementSettings(string key)=>auxiliaryKey=key;
 
-    static string PathName => Path.Combine(
+    string PathName => Path.Combine(
         BrainBoxData.LocalRoot,
-        "LunaLocalLlm", "window-settings.json");
+        "LunaLocalLlm", auxiliaryKey==null?"window-settings.json":$"window-{auxiliaryKey}.json");
 
     public static WindowPlacementSettings Load()
     {
-        try { return JsonSerializer.Deserialize<WindowPlacementSettings>(File.ReadAllText(PathName)) ?? new(); }
+        try { return JsonSerializer.Deserialize<WindowPlacementSettings>(File.ReadAllText(new WindowPlacementSettings().PathName)) ?? new(); }
         catch { return new(); }
+    }
+
+    public static void AttachAuxiliary(Window window,string key)
+    {
+        if(string.IsNullOrWhiteSpace(key)||key.Any(c=>!char.IsLetterOrDigit(c)&&c!='-'))throw new ArgumentException("Invalid window key.",nameof(key));
+        var settings=new WindowPlacementSettings(key);
+        try
+        {
+            var saved=JsonSerializer.Deserialize<WindowPlacementSettings>(File.ReadAllText(settings.PathName));
+            if(saved!=null){settings.Left=saved.Left;settings.Top=saved.Top;settings.Width=saved.Width;settings.Height=saved.Height;settings.Maximized=saved.Maximized;}
+        }
+        catch(IOException){}catch(JsonException){}
+        settings.Apply(window);
+        window.Closing+=(_,_)=>{try{settings.Save(window);}catch(Exception error){LaboratoryDiagnostics.Log($"window placement save failed: {error.GetType().Name}");}};
     }
 
     public void Apply(Window window)
@@ -80,7 +101,7 @@ public sealed class WindowPlacementSettings
         }
     }
 
-    public void Save(Window window)
+    public void Save(Window window,bool? maximizedOverride=null)
     {
         var bounds = window.WindowState == WindowState.Normal
             ? new Rect(window.Left, window.Top, window.ActualWidth, window.ActualHeight)
@@ -94,7 +115,7 @@ public sealed class WindowPlacementSettings
             Width = bounds.Width;
             Height = bounds.Height;
         }
-        Maximized = window.WindowState == WindowState.Maximized;
+        Maximized = maximizedOverride??window.WindowState == WindowState.Maximized;
         var folder = Path.GetDirectoryName(PathName)!;
         Directory.CreateDirectory(folder);
         var temporary = PathName + ".tmp";

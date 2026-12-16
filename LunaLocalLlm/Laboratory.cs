@@ -521,7 +521,6 @@ public sealed class LaboratoryAgent
     public MemoryModuleOptions MemoryModules {get;set;}=new();
     public string? LastMemoryFilePath {get;private set;}
     public string? LastMemoryRevisionsPath {get;private set;}
-    public event EventHandler? MemoryFilesChanged;
     int reviewRequested;
     public void RequestMemoryReview()=>Interlocked.Exchange(ref reviewRequested,1);
     public AgentContextMode ContextMode { get; set; }=AgentContextMode.Compacted;
@@ -599,7 +598,6 @@ public sealed class LaboratoryAgent
                 active.SaveMemoryDocument(reflection.Plan);
                 LastMemoryFilePath=active.MemoryFilePath;
                 LastMemoryRevisionsPath=active.MemoryRevisionsPath;
-                MemoryFilesChanged?.Invoke(this,EventArgs.Empty);
             }
             catch(Exception error){LaboratoryDiagnostics.Log($"reflective memory save failed: {error}");}
         }

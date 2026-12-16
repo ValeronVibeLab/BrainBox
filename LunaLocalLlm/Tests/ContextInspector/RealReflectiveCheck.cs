@@ -11,7 +11,7 @@ internal static class RealReflectiveCheck
         ContextInspector.TestDirectory=Path.Combine(root,"inspector");ContextInspector.Enabled=true;
         var engine=new HybridModelEngine();await engine.StartOpenAiAsync("gpt-6-luna");
         var agent=new LaboratoryAgent(engine,new LaboratoryWorkspace(ws,Path.Combine(root,"operations")))
-            {ContextMode=AgentContextMode.ReflectiveAgent,ReflectiveInterval=5,ReflectiveArchiveRoot=Path.Combine(root,"archive"),CurrentModelName="gpt-6-luna"};
+            {ContextMode=AgentContextMode.ReflectiveAgent,ReflectiveInterval=5,ReflectiveArchiveRoot=Path.Combine(root,"archive"),CurrentModelName="gpt-6-luna",MemoryModules=ReflectiveChecks.LegacyReflectiveOptions()};
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(8));
         await agent.RunAsync([new ChatMessage("user","Read sample1.txt through sample5.txt using five separate read_file calls, one per response. Verify the five values and report their sum. Do not modify files.")],timeout.Token);
         var lines=Directory.GetFiles(Path.Combine(root,"archive"),"history.jsonl",SearchOption.AllDirectories).SelectMany(File.ReadAllLines).Select(x=>JsonDocument.Parse(x).RootElement.Clone()).ToArray();

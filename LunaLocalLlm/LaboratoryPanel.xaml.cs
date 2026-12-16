@@ -1,6 +1,5 @@
 using System.Text;
 using System.Diagnostics;
-using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -14,6 +13,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public string ModelTitle { get; set; }="Не загружена";
     public event Action<bool>? ToolsModeChanged;
     public event Action<bool>? FullAccessChanged;
+    public event Action<string,bool>? ContextSelectionChanged;
     public event Action<string>? WorkspacePathChanged;
     public event Action<bool>? WorkspaceRestrictionChanged;
     public event Action? StopTaskRequested;
@@ -23,6 +23,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     void MemoryModules_Click(object sender,RoutedEventArgs e)
     {
         var dialog=new MemoryModulesWindow(MemoryModules){Owner=Window.GetWindow(this)};
+        WindowPlacementSettings.AttachAuxiliary(dialog,"memory-modules");
         if(dialog.ShowDialog()==true){MemoryModules=dialog.Options;ContextModeBox.SelectedIndex=6;MemoryModulesChanged?.Invoke(MemoryModules);}
     }
     public event Action<int>? ReflectiveIntervalChanged;
@@ -37,6 +38,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     {
         if(agent==null)return;
         var dialog=new ActiveReviewSettingsWindow(agent.ActiveReviewOptions){Owner=Window.GetWindow(this)};
+        WindowPlacementSettings.AttachAuxiliary(dialog,"active-review-settings");
         if(dialog.ShowDialog()==true){agent.ActiveReviewOptions=dialog.Options;ActiveReviewOptionsChanged?.Invoke(dialog.Options);}
     }
     public event Action<AdaptiveMemoryOptions>? AdaptiveOptionsChanged;
@@ -44,13 +46,19 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     {
         if(agent==null)return;
         var dialog=new AdaptiveMemorySettingsWindow(agent.AdaptiveOptions){Owner=Window.GetWindow(this)};
+        WindowPlacementSettings.AttachAuxiliary(dialog,"adaptive-memory-settings");
         if(dialog.ShowDialog()==true){agent.AdaptiveOptions=dialog.Options;AdaptiveOptionsChanged?.Invoke(dialog.Options);}
     }
     void ReviewMemory_Click(object sender,RoutedEventArgs e)=>agent?.RequestMemoryReview();
-    void Revisions_Click(object sender,RoutedEventArgs e)=>new AdaptiveMemoryRevisionsWindow{Owner=Window.GetWindow(this)}.Show();
+    void Revisions_Click(object sender,RoutedEventArgs e)
+    {
+        var dialog=new AdaptiveMemoryRevisionsWindow{Owner=Window.GetWindow(this)};
+        WindowPlacementSettings.AttachAuxiliary(dialog,"adaptive-memory-revisions");
+        dialog.Show();
+    }
     public LaboratoryPanel(){InitializeComponent();ApplyLanguage();UpdateLegacyVisibility();}
     void ContextMode_Changed(object sender,SelectionChangedEventArgs e)
-    { if(agent!=null)agent.ContextMode=ContextModeBox.SelectedIndex==6?AgentContextMode.ReflectiveAgent:ContextModeBox.SelectedIndex==5?AgentContextMode.StructuredStateMemory:ContextModeBox.SelectedIndex==4?AgentContextMode.ProjectStateMemory:ContextModeBox.SelectedIndex==3?AgentContextMode.ActiveMemory:ContextModeBox.SelectedIndex==2?AgentContextMode.AdaptiveMemory:ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted;UpdateLegacyVisibility(); }
+    { if(agent!=null){agent.ContextMode=ContextModeBox.SelectedIndex==6?AgentContextMode.ReflectiveAgent:ContextModeBox.SelectedIndex==5?AgentContextMode.StructuredStateMemory:ContextModeBox.SelectedIndex==4?AgentContextMode.ProjectStateMemory:ContextModeBox.SelectedIndex==3?AgentContextMode.ActiveMemory:ContextModeBox.SelectedIndex==2?AgentContextMode.AdaptiveMemory:ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted;ContextSelectionChanged?.Invoke(agent.ContextMode.ToString(),InspectContext.IsChecked==true);}UpdateLegacyVisibility(); }
     void UpdateLegacyVisibility()
     {
         if(LegacyActiveReviewButton==null)return;
@@ -62,34 +70,11 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
         InspectContext.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
         ClearSnapshotsButton.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
     }
-    string? LatestMemoryPath(bool revisions)
-    {
-        var current=revisions?agent?.LastMemoryRevisionsPath:agent?.LastMemoryFilePath;
-        if(current!=null&&File.Exists(current))return current;
-        var root=agent?.ReflectiveArchiveRoot??Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","Laboratory","ReflectiveAgent");
-        if(!Directory.Exists(root))return null;
-        var name=revisions?"memory-revisions.jsonl":"memory-current.json";
-        try{return Directory.EnumerateFiles(root,name,SearchOption.AllDirectories).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();}
-        catch(Exception error){LaboratoryDiagnostics.Log($"memory file lookup failed: {error.GetType().Name}");return null;}
-    }
-    void RefreshMemoryFileButtons()
-    {
-        OpenLatestMemoryButton.IsEnabled=LatestMemoryPath(false)!=null;
-        OpenMemoryRevisionsButton.IsEnabled=LatestMemoryPath(true)!=null;
-    }
-    void OpenSavedMemory(bool revisions)
-    {
-        var path=LatestMemoryPath(revisions);
-        if(path==null){RefreshMemoryFileButtons();return;}
-        try{Process.Start(new ProcessStartInfo(path){UseShellExecute=true});}
-        catch(Exception error){LaboratoryDiagnostics.Log($"memory file open failed: {error}");System.Windows.MessageBox.Show(error.Message,"BrainBox",MessageBoxButton.OK,MessageBoxImage.Error);}
-    }
-    void OpenLatestMemory_Click(object sender,RoutedEventArgs e)=>OpenSavedMemory(false);
-    void OpenMemoryRevisions_Click(object sender,RoutedEventArgs e)=>OpenSavedMemory(true);
     void InspectorChanged(object sender,RoutedEventArgs e)
     {
         ContextInspector.Enabled=InspectContext.IsChecked==true;
         InspectContext.ToolTip=ContextInspector.DirectoryPath;
+        if(agent!=null)ContextSelectionChanged?.Invoke(agent.ContextMode.ToString(),ContextInspector.Enabled);
     }
     void ClearInspector_Click(object sender,RoutedEventArgs e)
     {
@@ -99,8 +84,6 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     {
         ContextModeLabel.Text=AppText.Pick("Контекст","Context");
         ClearSnapshotsButton.Content=AppText.Pick("Очистить снимки","Clear snapshots");
-        OpenLatestMemoryButton.Content=AppText.Pick("Последняя память","Latest memory");
-        OpenMemoryRevisionsButton.Content=AppText.Pick("Редакции памяти","Memory revisions");
         DevelopmentTitle.Text=AppText.Pick("Разработка","Development");
         WorkspaceLabel.Text=AppText.Pick("Рабочая папка","Workspace folder");
         ChooseWorkspaceButton.Content=AppText.Pick("Обзор…","Browse…");
@@ -125,9 +108,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public void Initialize(LaboratoryAgent laboratoryAgent)
     {
         if(agent!=null)return;agent=laboratoryAgent;workspace=agent.Workspace;JournalList.ItemsSource=workspace.Operations;workspace.Changed+=WorkspaceChanged;observedOperationCount=workspace.Operations.Count;
-        agent.MemoryFilesChanged+=(_,_)=>Dispatcher.BeginInvoke(RefreshMemoryFileButtons);
         synchronizingModes=true;ToolsModeToggle.IsChecked=agent.Enabled;FullAccessToggle.IsChecked=agent.FullAccessEnabled;WorkspacePathBox.Text=workspace.RootPath;RestrictWorkspaceCheckBox.IsChecked=workspace.RestrictToWorkspace;synchronizingModes=false;Refresh(true);
-        RefreshMemoryFileButtons();
     }
     public void ApplyStartupContext(string? mode,bool inspector)
     {
@@ -138,6 +119,20 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
         ContextInspector.Enabled=inspector;
     }
     public string CurrentContextMode=>agent?.ContextMode.ToString()??"unknown";
+    public double JournalSplitRatio
+    {
+        get
+        {
+            double total=JournalRow.ActualHeight+DetailsRow.ActualHeight;
+            return total>0?Math.Clamp(JournalRow.ActualHeight/total,0.2,0.8):0.57;
+        }
+        set
+        {
+            double ratio=double.IsFinite(value)?Math.Clamp(value,0.2,0.8):0.57;
+            JournalRow.Height=new GridLength(ratio,GridUnitType.Star);
+            DetailsRow.Height=new GridLength(1-ratio,GridUnitType.Star);
+        }
+    }
     public void SetToolsActive(bool active)
     {
         var brush=(Brush)new BrushConverter().ConvertFromString(active?"#C4C2CE":"#2E2D38")!;JournalBorder.BorderBrush=DetailsBorder.BorderBrush=brush;DevelopmentTitle.Foreground=(Brush)new BrushConverter().ConvertFromString(active?"#FFE27A":"#8C8C8C")!;

@@ -7,6 +7,9 @@ internal static class ModularChecks
 {
     public static async Task Run(string root)
     {
+        var defaults=new MemoryModuleOptions();
+        if(defaults.Context!=ContextStrategy.FullHistory||defaults.PeriodicAnalysis||defaults.AnalysisBeforeCompletion||defaults.TaskProgress||defaults.CompletionCriteria||defaults.VerifyEvidence||defaults.AutomaticCompletion||!defaults.InitialAnalysis||!defaults.HistoryArchive||!defaults.HistorySearch||!defaults.WorkingMemory||!defaults.StructuredMemory||!defaults.ContextInspector||!defaults.Sections["Project"]||!defaults.Sections["Tools"]||defaults.Sections.Count(x=>x.Value)!=2||defaults.Validate().Count>0)
+            throw new Exception("Modular factory defaults differ from the selected experiment profile");
         var options=new MemoryModuleOptions();
         options.Sections["Project"]=true;options.Sections["Environment"]=true;options.StateTracking=true;
         if(options.Validate().Count>0)throw new Exception("Default module options invalid");
@@ -56,7 +59,7 @@ internal static class ModularChecks
         {
             var engine=new HybridModelEngine();engine.UseDiagnosticClient(client);
             string ws=Path.Combine(root,"memory-flow");Directory.CreateDirectory(ws);
-            var config=new MemoryModuleOptions{PeriodicAnalysis=false,AnalysisBeforeCompletion=false,HistorySearch=false};
+            var config=new MemoryModuleOptions{PeriodicAnalysis=false,AnalysisBeforeCompletion=false,HistorySearch=false};config.Sections["Knowledge"]=true;
             var agent=new LaboratoryAgent(engine,new LaboratoryWorkspace(ws,Path.Combine(root,"memory-flow-ops"))){ContextMode=AgentContextMode.ReflectiveAgent,MemoryModules=config,ReflectiveArchiveRoot=Path.Combine(root,"memory-flow-archive")};
             await agent.RunAsync([new ChatMessage("user","Inspect workspace")],CancellationToken.None);
             if(handler.AnalysisCount!=1||handler.WorkRequests.Count!=2)throw new Exception("Unexpected memory flow requests");

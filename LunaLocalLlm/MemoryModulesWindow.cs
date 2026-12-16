@@ -24,6 +24,7 @@ public sealed class MemoryModulesWindow : Window
         Options=JsonSerializer.Deserialize<MemoryModuleOptions>(JsonSerializer.Serialize(options))??new();
         Title="BrainBox — Модули памяти";Width=670;Height=760;MinWidth=520;MinHeight=480;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;WindowStyle=WindowStyle.None;ShowInTaskbar=false;
+        System.Windows.Shell.WindowChrome.SetWindowChrome(this,new System.Windows.Shell.WindowChrome{CaptionHeight=0,ResizeBorderThickness=new Thickness(6),CornerRadius=new CornerRadius(0),GlassFrameThickness=new Thickness(0),UseAeroCaptionButtons=false});
         Background=(System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString("#17171E")!;
         Foreground=(System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString("#C8C8C8")!;
         if(System.Windows.Application.Current.MainWindow is MainWindow main){Resources=main.CreateDialogResources();FontFamily=main.FontFamily;}
@@ -63,6 +64,7 @@ public sealed class MemoryModulesWindow : Window
         body.Children.Add(errors);
         var footer=new Border{BorderBrush=(System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString("#30303A")!,BorderThickness=new Thickness(0,1,0,0),Padding=new Thickness(16,8,16,8)};
         var actions=new StackPanel{Orientation=System.Windows.Controls.Orientation.Horizontal,HorizontalAlignment=System.Windows.HorizontalAlignment.Right};
+        var reset=new Button{Content="Сбросить к значениям по умолчанию",Margin=new Thickness(0,0,8,0)};reset.Click+=(_,_)=>ResetToDefaults();actions.Children.Add(reset);
         var cancel=new Button{Content="Отмена",Margin=new Thickness(0,0,8,0)};cancel.Click+=(_,_)=>Close();actions.Children.Add(cancel);
         var save=new Button{Content="Сохранить",MinWidth=108};save.Click+=(_,_)=>Save();actions.Children.Add(save);
         footer.Child=actions;Grid.SetRow(footer,2);layout.Children.Add(footer);
@@ -89,6 +91,17 @@ public sealed class MemoryModulesWindow : Window
         "Next Action"=>"Ближайшее действие и его ожидаемый результат.",
         _=>"Дополнительные сведения, которые модель решила сохранить."
     };
+    void ResetToDefaults()
+    {
+        var defaults=new MemoryModuleOptions();
+        strategy.SelectedItem=defaults.Context;
+        recent.Text=defaults.RecentIterations.ToString();
+        interval.Text=defaults.AnalysisInterval.ToString();
+        foreach(var property in typeof(MemoryModuleOptions).GetProperties().Where(p=>p.PropertyType==typeof(bool)))
+            boxes[property.Name].IsChecked=(bool)property.GetValue(defaults)!;
+        foreach(var section in defaults.Sections)boxes["section:"+section.Key].IsChecked=section.Value;
+        errors.Text="Значения по умолчанию восстановлены. Нажмите «Сохранить», чтобы применить их к следующей задаче.";
+    }
     void Save()
     {
         if(!int.TryParse(interval.Text,out int intervalValue)||!int.TryParse(recent.Text,out int recentValue)){errors.Text="Укажите числовые интервалы.";return;}

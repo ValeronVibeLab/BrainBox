@@ -4,7 +4,7 @@ public enum ContextStrategy { FullHistory, CurrentCycle, RecentIterations, LastG
 
 public sealed class MemoryModuleOptions
 {
-    public ContextStrategy Context {get;set;}=ContextStrategy.CurrentCycle;
+    public ContextStrategy Context {get;set;}=ContextStrategy.FullHistory;
     public int RecentIterations {get;set;}=5;
     public bool HistoryArchive {get;set;}=true;
     public bool HistorySearch {get;set;}=true;
@@ -12,22 +12,22 @@ public sealed class MemoryModuleOptions
     public bool StructuredMemory {get;set;}=true;
     public bool StateTracking {get;set;}
     public bool InitialAnalysis {get;set;}=true;
-    public bool PeriodicAnalysis {get;set;}=true;
+    public bool PeriodicAnalysis {get;set;}
     public int AnalysisInterval {get;set;}=5;
     public bool AnalysisAfterError {get;set;}
     public bool AnalysisOnRepetition {get;set;}
-    public bool AnalysisBeforeCompletion {get;set;}=true;
-    public bool TaskProgress {get;set;}=true;
-    public bool CompletionCriteria {get;set;}=true;
-    public bool VerifyEvidence {get;set;}=true;
-    public bool AutomaticCompletion {get;set;}=true;
+    public bool AnalysisBeforeCompletion {get;set;}
+    public bool TaskProgress {get;set;}
+    public bool CompletionCriteria {get;set;}
+    public bool VerifyEvidence {get;set;}
+    public bool AutomaticCompletion {get;set;}
     public bool RepetitionControl {get;set;}
     public bool ContextInspector {get;set;}=true;
     public Dictionary<string,bool> Sections {get;set;}=new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Knowledge"]=true,["Project"]=false,["Filesystem"]=false,["Environment"]=false,
-        ["Tools"]=false,["Dependencies"]=false,["Progress"]=true,["Experience"]=false,
-        ["Completion Criteria"]=true,["Next Action"]=true,["Notes"]=false
+        ["Knowledge"]=false,["Project"]=true,["Filesystem"]=false,["Environment"]=false,
+        ["Tools"]=true,["Dependencies"]=false,["Progress"]=false,["Experience"]=false,
+        ["Completion Criteria"]=false,["Next Action"]=false,["Notes"]=false
     };
     public IReadOnlyList<string> Validate()
     {

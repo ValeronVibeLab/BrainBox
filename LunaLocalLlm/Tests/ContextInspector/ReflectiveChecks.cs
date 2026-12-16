@@ -17,7 +17,7 @@ internal static class ReflectiveChecks
             bool stopped=false;
             try{await agent.RunAsync([new ChatMessage("user","Inspect workspace")],CancellationToken.None);}
             catch(FormatException){stopped=true;}
-            if(stopped!=fail||handler.Analyses!=2||handler.Work!=5||handler.Final!=(fail?0:1)||(!fail&&!handler.Updated))throw new Exception("Reflective phase boundary failed");
+            if(stopped!=fail||handler.Analyses!=(fail?6:2)||handler.Work!=5||handler.Final!=(fail?0:1)||(!fail&&!handler.Updated))throw new Exception("Reflective phase boundary failed");
         }
         var plan=new ReflectivePlan();
         string Document(string status,int[] evidence,string description="Inspect",string reason="")=>JsonSerializer.Serialize(new{knowledge=new[]{new{id="k",description="Known"}},progress=new[]{new{id="p",description="Inspect",status="Completed",result="OK"}},completion_criteria=new[]{new{id="c",description,status,evidence,change_reason=reason}}});
@@ -47,7 +47,7 @@ sealed class ReflectiveScript(bool fail):HttpMessageHandler
             Analyses++;
             if(Analyses==2)Updated=doc.RootElement.GetRawText().Contains("operation_5");
             string plan=JsonSerializer.Serialize(new{knowledge=new[]{new{id="k",description="Workspace"}},progress=new[]{new{id="p",description="Inspect",status=Analyses==1?"Pending":"Completed",result="",operation=Analyses==1?(int?)null:1}},completion_criteria=new[]{new{id="c",description="Inspect workspace",status=Analyses==1?"Pending":"Verified",evidence=Analyses==1?Array.Empty<int>():new[]{1}}},next_action="Inspect"});
-            message=new{role="assistant",content=fail&&Analyses==2?"invalid":plan};
+            message=new{role="assistant",content=fail&&Analyses>=2?"invalid":plan};
         }
         else if(noTools){Final++;message=new{role="assistant",content="Done"};}
         else {Work++;message=new{role="assistant",content=(string?)null,tool_calls=new[]{new{id="c"+Work,type="function",function=new{name="list_files",arguments="{}"}}}};}

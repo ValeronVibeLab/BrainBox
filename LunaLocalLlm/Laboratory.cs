@@ -640,11 +640,32 @@ public sealed class LaboratoryAgent
                 bool complete=false;
                 try
                 {
-                    var analysis=await server.ToolChatAsync(analysisMessages,Array.Empty<object>(),false,token,budget,snapshotAnalysis);
-                    LastUsage=LastUsage.Add(analysis.PromptTokens,analysis.CompletionTokens,analysisClock.Elapsed.TotalSeconds);
-                    if(analysis.ToolCalls.Count!=0||string.IsNullOrWhiteSpace(analysis.Content)||analysis.FinishReason=="length")throw new FormatException("Incomplete reflective plan.");
                     var previous=reflection.Plan;
-                    reflection.Accept(analysis.Content);
+                    ToolChatResult analysis;
+                    var attemptMessages=new List<object>(analysisMessages);
+                    for(int attempt=0;;attempt++)
+                    {
+                        int available=await server.GetFullHistoryBudgetAsync(attemptMessages,Array.Empty<object>(),token);
+                        if(available<256)throw new LaboratoryGenerationLimitException("Недостаточно контекста для исправления плана.");
+                        var attemptSnapshot=attempt==0?snapshotAnalysis:inspect?new ContextSnapshot(inspectionSession,requestId,Guid.NewGuid(),step,new{messages=attemptMessages},new{phase="analysis-retry",attempt}):null;
+                        var attemptClock=Stopwatch.StartNew();
+                        analysis=await server.ToolChatAsync(attemptMessages,Array.Empty<object>(),false,token,available,attemptSnapshot);
+                        LastUsage=LastUsage.Add(analysis.PromptTokens,analysis.CompletionTokens,attemptClock.Elapsed.TotalSeconds);
+                        active.Record("analysis-response",new{attempt,analysis.Content,analysis.FinishReason,analysis.PromptTokens,analysis.CompletionTokens,elapsedMs=attemptClock.ElapsedMilliseconds});
+                        try
+                        {
+                            if(analysis.ToolCalls.Count!=0||string.IsNullOrWhiteSpace(analysis.Content)||analysis.FinishReason=="length")throw new FormatException("Incomplete reflective plan.");
+                            reflection.Accept(analysis.Content);
+                            break;
+                        }
+                        catch(FormatException error) when(attempt<4)
+                        {
+                            active.Record("plan-validation-failed",new{attempt,error=error.Message});
+                            if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"validation-{reflection.Version+1:D5}-{attempt}.json"),new{attempt,error=error.Message});
+                            attemptMessages.Add(new{role="assistant",content=analysis.Content});
+                            attemptMessages.Add(new{role="user",content="План отклонён валидатором: "+error.Message+" Верни полный исправленный JSON. Каждый элемент knowledge, progress и completion_criteria должен содержать непустые строковые id и description. Для progress используй status из Pending, InProgress, Completed, Failed, Blocked. Для критериев используй Pending, Verified, Blocked."});
+                        }
+                    }
                     complete=reflection.Complete||reflection.Blocked;
                     active.Record("reflection-cycle",new{reflection.Cycle,history=reflection.CycleHistory,candidate=reflection.Candidate});
                     active.Record("plan-version",new{reflection.Version,previous,plan=reflection.Plan,changes=ReflectivePlan.Changes(previous,reflection.Plan),criteria_complete=reflection.Complete,criteria_blocked=reflection.Blocked,analysis.PromptTokens,analysis.CompletionTokens,elapsedMs=analysisClock.ElapsedMilliseconds});

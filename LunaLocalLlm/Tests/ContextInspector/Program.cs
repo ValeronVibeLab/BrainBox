@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.Json;
 using LunaLocalLlm;
 
+if(Environment.GetEnvironmentVariable("BRAINBOX_REAL_REFLECTIVE")=="1"){await RealReflectiveCheck.Run();return;}
+
 var root=Path.Combine(Path.GetTempPath(),"BrainBox-ContextInspector-"+Guid.NewGuid().ToString("N"));
 var workspace=Path.Combine(root,"workspace");Directory.CreateDirectory(workspace);
 var snapshots=Path.Combine(root,"snapshots");

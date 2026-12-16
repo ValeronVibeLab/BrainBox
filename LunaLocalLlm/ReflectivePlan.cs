@@ -40,7 +40,10 @@ public sealed class ReflectivePlan
             foreach(var entry in entries)
             {
                 string? id=entry?["id"]?.GetValue<string>();
-                if(string.IsNullOrWhiteSpace(id)||!ids.Add(id)||string.IsNullOrWhiteSpace(entry?["description"]?.GetValue<string>()))throw new FormatException("Invalid entry in "+section);
+                // Some models supply the result and status without repeating a description.
+                if(section=="progress"&&entry is JsonObject progress&&string.IsNullOrWhiteSpace(progress["description"]?.ToString())&&!string.IsNullOrWhiteSpace(progress["result"]?.ToString()))
+                    progress["description"]=progress["result"]!.ToString();
+                if(string.IsNullOrWhiteSpace(id)||!ids.Add(id)||string.IsNullOrWhiteSpace(entry?["description"]?.GetValue<string>()))throw new FormatException("Invalid entry in "+section+" (id="+(id??"missing")+"): id must be unique and description must be nonempty.");
                 string? status=entry?["status"]?.GetValue<string>();
                 if(section=="progress"&&status is not ("Pending" or "InProgress" or "Completed" or "Failed" or "Blocked"))throw new FormatException("Invalid progress status.");
                 if(section=="completion_criteria"&&status is not ("Pending" or "Verified" or "Blocked"))throw new FormatException("Invalid criterion status.");
@@ -58,11 +61,11 @@ public sealed class ReflectivePlan
                     string id=prior!["id"]!.GetValue<string>();
                     var updated=entries.FirstOrDefault(e=>e?["id"]?.GetValue<string>()==id);
                     if(updated==null)throw new FormatException("Existing entry must be retained: "+id);
-                    if(section=="completion_criteria"&&prior["description"]?.ToString()!=updated["description"]?.ToString()&&string.IsNullOrWhiteSpace(updated["change_reason"]?.ToString()))throw new FormatException("Criterion change requires reason: "+id);
+                    if(section=="completion_criteria"&&prior["description"]?.ToString()!=updated["description"]?.ToString()&&string.IsNullOrWhiteSpace(updated["change_reason"]?.ToString()))throw new FormatException("Criterion change requires reason: "+id+". Keep the previous description verbatim: "+prior["description"]?.ToString()+" or provide change_reason.");
                     if(section=="progress"&&prior["status"]?.ToString()=="Completed"&&updated["status"]?.ToString()!="Completed"&&string.IsNullOrWhiteSpace(updated["change_reason"]?.ToString()))throw new FormatException("Completed action change requires reason: "+id);
                 }
         }
-        Document=next;Plan=plan;Version++;Pending=false;
+        Document=next;Plan=next.ToJsonString(new JsonSerializerOptions{Encoder=JavaScriptEncoder.UnsafeRelaxedJsonEscaping});Version++;Pending=false;
     }
     public static object Changes(string previous,string current)
     {

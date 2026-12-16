@@ -13,6 +13,7 @@ public sealed class AppPreferences
     public bool LaboratoryToolsEnabled { get; set; } = true;
     public bool LaboratoryFullAccessEnabled { get; set; }
     public bool LaboratoryRestrictToWorkspace { get; set; } = true;
+    public ActiveReviewOptions ActiveReview {get;set;}=new();
     public AdaptiveMemoryOptions AdaptiveMemory {get;set;}=new();
     public string? DevelopmentWorkspacePath { get; set; }
     public string Language { get; set; } = "ru";

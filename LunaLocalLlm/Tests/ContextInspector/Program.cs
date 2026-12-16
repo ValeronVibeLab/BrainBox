@@ -97,6 +97,22 @@ try
     if(third.Contains("call1")||!third.Contains("call2")||!third.Contains("Original task"))throw new Exception("Active context boundary invalid");
     Console.WriteLine("PASS: Active Memory minimal context, history search and independent notebook edits.");
 
+    foreach(bool enabled in new[]{true,false})
+    {
+        using var reviewHandler=new ReviewScript();
+        using var reviewHttp=new HttpClient(reviewHandler){BaseAddress=new Uri("http://localhost")};
+        var reviewEngine=new HybridModelEngine();reviewEngine.UseDiagnosticClient(reviewHttp);
+        var reviewAgent=new LaboratoryAgent(reviewEngine,new LaboratoryWorkspace(Path.Combine(root,"review-workspace"),Path.Combine(root,"review-operations")))
+        {ContextMode=AgentContextMode.ActiveMemory,ActiveReviewOptions=new(enabled,5),ActiveArchiveRoot=Path.Combine(root,"review-runs")};
+        await reviewAgent.RunAsync([new ChatMessage("user","Original task")],CancellationToken.None);
+        var expected=enabled?new[]{false,false,false,false,false,false,true,true,false}:new[]{false,false,false,false,false,false,false,false,false};
+        if(!reviewHandler.Instructions.Take(9).SequenceEqual(expected))throw new Exception("Periodic instruction boundary invalid: "+string.Join(",",reviewHandler.Instructions));
+    }
+    var tracker=new ActiveReviewTracker(new(true,5));
+    for(int i=0;i<5;i++)tracker.WorkCompleted();
+    if(!tracker.InstructionSent()||!tracker.InstructionSent()||!tracker.MemoryUpdated()||tracker.Operations!=0||tracker.InstructionSent())throw new Exception("Review reset failed");
+    Console.WriteLine("PASS: Active review interval, memory tool exclusion, ignored instruction, successful reset and disabled mode.");
+
 }
 finally{ContextInspector.Enabled=false;ContextInspector.TestDirectory=null;}
 
@@ -154,3 +170,28 @@ sealed class AdaptiveScript(bool failFirst):HttpMessageHandler
     static HttpResponseMessage Reply(string json)=>new(HttpStatusCode.OK){Content=new StringContent(json,Encoding.UTF8,"application/json")};
 }
 
+
+sealed class ReviewScript:HttpMessageHandler
+{
+    public List<bool> Instructions {get;}=[];
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+    {
+        string path=request.RequestUri!.AbsolutePath;
+        if(path=="/apply-template")return Reply("{\"prompt\":\"test\"}");
+        if(path=="/tokenize")return Reply("{\"tokens\":[1]}");
+        using var doc=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+        bool instruction=doc.RootElement.GetProperty("messages").EnumerateArray().Any(m=>m.TryGetProperty("content",out var c)&&c.ValueKind==JsonValueKind.String&&(c.GetString()??"").Contains("Перед продолжением основной задачи проанализируй"));
+        Instructions.Add(instruction);
+        int n=Instructions.Count;
+        object message;
+        if(n>=10)message=new{role="assistant",content="Done"};
+        else
+        {
+            string name=n==2?"memory_read":n==8?"memory_write":"list_files";
+            string arguments=n==8?"{\"text\":\"fact\"}":"{}";
+            message=new{role="assistant",content=(string?)null,tool_calls=new[]{new{id="review-call"+n,type="function",function=new{name,arguments}}}};
+        }
+        return Reply(JsonSerializer.Serialize(new{choices=new[]{new{message,finish_reason="stop"}},usage=new{prompt_tokens=100,completion_tokens=20}}));
+    }
+    static HttpResponseMessage Reply(string json)=>new(HttpStatusCode.OK){Content=new StringContent(json,Encoding.UTF8,"application/json")};
+}

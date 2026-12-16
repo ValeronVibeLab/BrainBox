@@ -17,6 +17,13 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public event Action<bool>? WorkspaceRestrictionChanged;
     public event Action? StopTaskRequested;
 
+    public event Action<ActiveReviewOptions>? ActiveReviewOptionsChanged;
+    void ActiveReviewSettings_Click(object sender,RoutedEventArgs e)
+    {
+        if(agent==null)return;
+        var dialog=new ActiveReviewSettingsWindow(agent.ActiveReviewOptions){Owner=Window.GetWindow(this)};
+        if(dialog.ShowDialog()==true){agent.ActiveReviewOptions=dialog.Options;ActiveReviewOptionsChanged?.Invoke(dialog.Options);}
+    }
     public event Action<AdaptiveMemoryOptions>? AdaptiveOptionsChanged;
     void AdaptiveSettings_Click(object sender,RoutedEventArgs e)
     {

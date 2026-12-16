@@ -519,6 +519,9 @@ public sealed class LaboratoryAgent
     internal string? ReflectiveArchiveRoot {get;set;}
     public int ReflectiveInterval {get;set;}=5;
     public MemoryModuleOptions MemoryModules {get;set;}=new();
+    public string? LastMemoryFilePath {get;private set;}
+    public string? LastMemoryRevisionsPath {get;private set;}
+    public event EventHandler? MemoryFilesChanged;
     int reviewRequested;
     public void RequestMemoryReview()=>Interlocked.Exchange(ref reviewRequested,1);
     public AgentContextMode ContextMode { get; set; }=AgentContextMode.Compacted;
@@ -553,7 +556,7 @@ public sealed class LaboratoryAgent
         LaboratoryDiagnostics.Log($"agent access: restrict_to_workspace={workspace.RestrictToWorkspace}, full_access={FullAccessEnabled}, root={workspace.RootPath}, tools={string.Join(',',ToolNameList)}");
         if(messages.FirstOrDefault() is { } first&&first.GetType().GetProperty("role")!=null&&context.FirstOrDefault()?.role=="system")messages[0]=new {role="system",content=safety.Trim()+"\n\n"+context[0].content};else messages.Insert(0,new {role="system",content=safety.Trim()});
         var final=new StringBuilder();var usedTools=false;var lengthRecoveryUsed=false;var modelName=CurrentModelName;var requestId=Guid.NewGuid();
-        var inspect=ContextInspector.Enabled&&(ContextMode!=AgentContextMode.ReflectiveAgent||modules.ContextInspector);var inspectionSession=Guid.NewGuid();var lineage=new ContextLineage();
+        var inspect=ContextMode==AgentContextMode.ReflectiveAgent?modules.ContextInspector:ContextInspector.Enabled;var inspectionSession=Guid.NewGuid();var lineage=new ContextLineage();
         if(inspect&&contextMode==AgentContextMode.Compacted)
         {
             var retained=context.Where(m=>m.role!="system").TakeLast(8).ToHashSet();
@@ -588,6 +591,18 @@ public sealed class LaboratoryAgent
         }
         var reflective=contextMode==AgentContextMode.ReflectiveAgent;
         var reflection=new ReflectivePlan{Modules=modules};
+        void SaveReflectiveMemory()
+        {
+            if(!reflective||!modules.WorkingMemory||active==null||reflection.Document==null)return;
+            try
+            {
+                active.SaveMemoryDocument(reflection.Plan);
+                LastMemoryFilePath=active.MemoryFilePath;
+                LastMemoryRevisionsPath=active.MemoryRevisionsPath;
+                MemoryFilesChanged?.Invoke(this,EventArgs.Empty);
+            }
+            catch(Exception error){LaboratoryDiagnostics.Log($"reflective memory save failed: {error}");}
+        }
         var activeBase=new List<object>();
         if(active!=null)
         {
@@ -659,6 +674,7 @@ public sealed class LaboratoryAgent
                         {
                             if(analysis.ToolCalls.Count!=0||string.IsNullOrWhiteSpace(analysis.Content)||analysis.FinishReason=="length")throw new FormatException("Incomplete reflective plan.");
                             reflection.Accept(analysis.Content);
+                            SaveReflectiveMemory();
                             break;
                         }
                         catch(FormatException error) when(attempt<4)
@@ -881,6 +897,7 @@ public sealed class LaboratoryAgent
                     if(reflective&&modules.WorkingMemory&&call.Name is "memory_read" or "memory_write")
                     {
                         string text=call.Name=="memory_read"?reflection.MemoryRead(call.Arguments):reflection.MemoryWrite(call.Arguments);
+                        if(call.Name=="memory_write"&&!text.StartsWith("ERROR:",StringComparison.Ordinal))SaveReflectiveMemory();
                         result=new LaboratoryToolResult(text,target,IsError:text.StartsWith("ERROR:",StringComparison.Ordinal));
                         active!.Record("memory-tool",new{call.Name,arguments=call.Arguments,result=text,version=reflection.Version});
                         if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"memory-{correlationId:N}.json"),new{call.Name,arguments=call.Arguments,result=text,version=reflection.Version,state=reflection.Document});

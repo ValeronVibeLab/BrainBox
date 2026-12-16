@@ -15,6 +15,17 @@ public sealed class ActiveMemorySession
     readonly bool persist;
     static readonly JsonSerializerOptions JsonOptions=new(){Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
     public string DirectoryPath=>directory;
+    public string MemoryFilePath=>Path.Combine(directory,"memory-current.json");
+    public string MemoryRevisionsPath=>Path.Combine(directory,"memory-revisions.jsonl");
+    public void SaveMemoryDocument(string document)
+    {
+        Directory.CreateDirectory(directory);
+        var temporary=MemoryFilePath+".tmp";
+        File.WriteAllText(temporary,document,new UTF8Encoding(false));
+        File.Move(temporary,MemoryFilePath,true);
+        using var parsed=JsonDocument.Parse(document);
+        File.AppendAllText(MemoryRevisionsPath,JsonSerializer.Serialize(new{saved_utc=DateTimeOffset.UtcNow,document=parsed.RootElement},JsonOptions)+Environment.NewLine,new UTF8Encoding(false));
+    }
     public ActiveMemorySession(string root,Guid id,bool persist=true)
     {
         this.persist=persist;directory=Path.Combine(root,id.ToString("N"));if(persist)Directory.CreateDirectory(directory);

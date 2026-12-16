@@ -22,9 +22,18 @@ public sealed class MemoryModulesWindow : Window
     public MemoryModulesWindow(MemoryModuleOptions options)
     {
         Options=JsonSerializer.Deserialize<MemoryModuleOptions>(JsonSerializer.Serialize(options))??new();
-        Title="Модули памяти и агента";Width=620;Height=740;WindowStartupLocation=WindowStartupLocation.CenterOwner;
-        var body=new StackPanel{Margin=new Thickness(18)};
-        var scroll=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=body};Content=scroll;
+        Title="BrainBox — Модули памяти";Width=670;Height=760;MinWidth=520;MinHeight=480;
+        WindowStartupLocation=WindowStartupLocation.CenterOwner;WindowStyle=WindowStyle.None;ShowInTaskbar=false;
+        Background=(System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString("#17171E")!;
+        Foreground=(System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString("#C8C8C8")!;
+        if(System.Windows.Application.Current.MainWindow is MainWindow main){Resources=main.CreateDialogResources();FontFamily=main.FontFamily;}
+        var frame=new Border{Background=Background,BorderBrush=(System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString("#44424F")!,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(7)};
+        var layout=new Grid();layout.RowDefinitions.Add(new RowDefinition{Height=new GridLength(46)});layout.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});layout.RowDefinitions.Add(new RowDefinition{Height=new GridLength(56)});frame.Child=layout;Content=frame;
+        var header=new Grid{Background=(System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString("#111116")!};header.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});header.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});header.MouseLeftButtonDown+=(_,_)=>DragMove();
+        header.Children.Add(new TextBlock{Text="BrainBox  ·  Модули памяти",FontSize=17,FontWeight=FontWeights.SemiBold,Foreground=(System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString("#B38DDD")!,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(18,0,0,0)});
+        var close=new Button{Content="×",Width=38,Height=30,Margin=new Thickness(0,0,10,0)};close.Click+=(_,_)=>Close();Grid.SetColumn(close,1);header.Children.Add(close);layout.Children.Add(header);
+        var body=new StackPanel{Margin=new Thickness(20,12,20,16)};
+        var scroll=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=body};Grid.SetRow(scroll,1);layout.Children.Add(scroll);
         body.Children.Add(new TextBlock{Text="Зависимости: поиск → архив; разделы → рабочая память; состояния → разделы; самоанализ → рабочая память и первоначальный анализ; автоматическое завершение → критерии и проверка результатов.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12)});
         body.Children.Add(new TextBlock{Text="Стратегия контекста",FontSize=17,Margin=new Thickness(0,0,0,8)});
         foreach(var value in Enum.GetValues<ContextStrategy>())strategy.Items.Add(value);
@@ -52,8 +61,11 @@ public sealed class MemoryModulesWindow : Window
         AddSection(body,"Разделы рабочей памяти");
         foreach(var item in Options.Sections.OrderBy(x=>x.Key))Add(body,"section:"+item.Key,item.Value,item.Key,SectionDescription(item.Key));
         body.Children.Add(errors);
-        var save=new Button{Content="Сохранить",Margin=new Thickness(0,14,0,0),HorizontalAlignment=System.Windows.HorizontalAlignment.Right};
-        save.Click+=(_,_)=>Save();body.Children.Add(save);
+        var footer=new Border{BorderBrush=(System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString("#30303A")!,BorderThickness=new Thickness(0,1,0,0),Padding=new Thickness(16,8,16,8)};
+        var actions=new StackPanel{Orientation=System.Windows.Controls.Orientation.Horizontal,HorizontalAlignment=System.Windows.HorizontalAlignment.Right};
+        var cancel=new Button{Content="Отмена",Margin=new Thickness(0,0,8,0)};cancel.Click+=(_,_)=>Close();actions.Children.Add(cancel);
+        var save=new Button{Content="Сохранить",MinWidth=108};save.Click+=(_,_)=>Save();actions.Children.Add(save);
+        footer.Child=actions;Grid.SetRow(footer,2);layout.Children.Add(footer);
     }
     static void AddSection(Panel panel,string title)=>panel.Children.Add(new TextBlock{Text=title,FontSize=16,Margin=new Thickness(0,18,0,7)});
     static void AddNumber(Panel panel,string title,TextBox input,int value){panel.Children.Add(new TextBlock{Text=title,Margin=new Thickness(0,9,0,3)});input.Text=value.ToString();panel.Children.Add(input);}

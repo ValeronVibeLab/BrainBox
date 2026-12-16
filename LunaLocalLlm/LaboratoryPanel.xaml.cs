@@ -1,5 +1,6 @@
 using System.Text;
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -47,9 +48,44 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     }
     void ReviewMemory_Click(object sender,RoutedEventArgs e)=>agent?.RequestMemoryReview();
     void Revisions_Click(object sender,RoutedEventArgs e)=>new AdaptiveMemoryRevisionsWindow{Owner=Window.GetWindow(this)}.Show();
-    public LaboratoryPanel(){InitializeComponent();ApplyLanguage();}
+    public LaboratoryPanel(){InitializeComponent();ApplyLanguage();UpdateLegacyVisibility();}
     void ContextMode_Changed(object sender,SelectionChangedEventArgs e)
-    { if(agent!=null)agent.ContextMode=ContextModeBox.SelectedIndex==6?AgentContextMode.ReflectiveAgent:ContextModeBox.SelectedIndex==5?AgentContextMode.StructuredStateMemory:ContextModeBox.SelectedIndex==4?AgentContextMode.ProjectStateMemory:ContextModeBox.SelectedIndex==3?AgentContextMode.ActiveMemory:ContextModeBox.SelectedIndex==2?AgentContextMode.AdaptiveMemory:ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted; }
+    { if(agent!=null)agent.ContextMode=ContextModeBox.SelectedIndex==6?AgentContextMode.ReflectiveAgent:ContextModeBox.SelectedIndex==5?AgentContextMode.StructuredStateMemory:ContextModeBox.SelectedIndex==4?AgentContextMode.ProjectStateMemory:ContextModeBox.SelectedIndex==3?AgentContextMode.ActiveMemory:ContextModeBox.SelectedIndex==2?AgentContextMode.AdaptiveMemory:ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted;UpdateLegacyVisibility(); }
+    void UpdateLegacyVisibility()
+    {
+        if(LegacyActiveReviewButton==null)return;
+        bool modular=ContextModeBox.SelectedIndex==6;
+        LegacyActiveReviewButton.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
+        LegacyAdaptiveSettingsButton.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
+        LegacyReviewButton.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
+        LegacyRevisionsButton.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
+        InspectContext.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
+        ClearSnapshotsButton.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
+    }
+    string? LatestMemoryPath(bool revisions)
+    {
+        var current=revisions?agent?.LastMemoryRevisionsPath:agent?.LastMemoryFilePath;
+        if(current!=null&&File.Exists(current))return current;
+        var root=agent?.ReflectiveArchiveRoot??Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","Laboratory","ReflectiveAgent");
+        if(!Directory.Exists(root))return null;
+        var name=revisions?"memory-revisions.jsonl":"memory-current.json";
+        try{return Directory.EnumerateFiles(root,name,SearchOption.AllDirectories).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();}
+        catch(Exception error){LaboratoryDiagnostics.Log($"memory file lookup failed: {error.GetType().Name}");return null;}
+    }
+    void RefreshMemoryFileButtons()
+    {
+        OpenLatestMemoryButton.IsEnabled=LatestMemoryPath(false)!=null;
+        OpenMemoryRevisionsButton.IsEnabled=LatestMemoryPath(true)!=null;
+    }
+    void OpenSavedMemory(bool revisions)
+    {
+        var path=LatestMemoryPath(revisions);
+        if(path==null){RefreshMemoryFileButtons();return;}
+        try{Process.Start(new ProcessStartInfo(path){UseShellExecute=true});}
+        catch(Exception error){LaboratoryDiagnostics.Log($"memory file open failed: {error}");System.Windows.MessageBox.Show(error.Message,"BrainBox",MessageBoxButton.OK,MessageBoxImage.Error);}
+    }
+    void OpenLatestMemory_Click(object sender,RoutedEventArgs e)=>OpenSavedMemory(false);
+    void OpenMemoryRevisions_Click(object sender,RoutedEventArgs e)=>OpenSavedMemory(true);
     void InspectorChanged(object sender,RoutedEventArgs e)
     {
         ContextInspector.Enabled=InspectContext.IsChecked==true;
@@ -63,6 +99,8 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     {
         ContextModeLabel.Text=AppText.Pick("Контекст","Context");
         ClearSnapshotsButton.Content=AppText.Pick("Очистить снимки","Clear snapshots");
+        OpenLatestMemoryButton.Content=AppText.Pick("Последняя память","Latest memory");
+        OpenMemoryRevisionsButton.Content=AppText.Pick("Редакции памяти","Memory revisions");
         DevelopmentTitle.Text=AppText.Pick("Разработка","Development");
         WorkspaceLabel.Text=AppText.Pick("Рабочая папка","Workspace folder");
         ChooseWorkspaceButton.Content=AppText.Pick("Обзор…","Browse…");
@@ -87,7 +125,9 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public void Initialize(LaboratoryAgent laboratoryAgent)
     {
         if(agent!=null)return;agent=laboratoryAgent;workspace=agent.Workspace;JournalList.ItemsSource=workspace.Operations;workspace.Changed+=WorkspaceChanged;observedOperationCount=workspace.Operations.Count;
+        agent.MemoryFilesChanged+=(_,_)=>Dispatcher.BeginInvoke(RefreshMemoryFileButtons);
         synchronizingModes=true;ToolsModeToggle.IsChecked=agent.Enabled;FullAccessToggle.IsChecked=agent.FullAccessEnabled;WorkspacePathBox.Text=workspace.RootPath;RestrictWorkspaceCheckBox.IsChecked=workspace.RestrictToWorkspace;synchronizingModes=false;Refresh(true);
+        RefreshMemoryFileButtons();
     }
     public void ApplyStartupContext(string? mode,bool inspector)
     {

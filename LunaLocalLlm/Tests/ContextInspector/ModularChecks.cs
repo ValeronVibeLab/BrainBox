@@ -60,6 +60,8 @@ internal static class ModularChecks
             var agent=new LaboratoryAgent(engine,new LaboratoryWorkspace(ws,Path.Combine(root,"memory-flow-ops"))){ContextMode=AgentContextMode.ReflectiveAgent,MemoryModules=config,ReflectiveArchiveRoot=Path.Combine(root,"memory-flow-archive")};
             await agent.RunAsync([new ChatMessage("user","Inspect workspace")],CancellationToken.None);
             if(handler.AnalysisCount!=1||handler.WorkRequests.Count!=2)throw new Exception("Unexpected memory flow requests");
+            if(agent.LastMemoryFilePath==null||!File.Exists(agent.LastMemoryFilePath)||agent.LastMemoryRevisionsPath==null||!File.Exists(agent.LastMemoryRevisionsPath))throw new Exception("Saved memory files missing");
+            if(!File.ReadAllText(agent.LastMemoryFilePath).Contains("Проект подтверждён")||File.ReadLines(agent.LastMemoryRevisionsPath).Count()<2)throw new Exception("Saved memory revision is incomplete");
             using var next=JsonDocument.Parse(handler.WorkRequests[1]);
             if(!next.RootElement.GetProperty("messages").EnumerateArray().Any(x=>x.GetProperty("content").GetString()?.Contains("Проект подтверждён")==true))throw new Exception("Memory write missing from next model context");
         }

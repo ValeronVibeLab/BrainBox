@@ -307,7 +307,7 @@ if(!MicrosoftRuntimeRequirement.IsCompatibleInstalledRuntime())BrainBoxDialog.Sh
     }
 
     sealed record PauseOption(int Value,string Name){public override string ToString()=>Name;}
-    ResourceDictionary CreateDialogResources()
+    internal ResourceDictionary CreateDialogResources()
     {
         var resources=new ResourceDictionary();
         resources.MergedDictionaries.Add(Resources);

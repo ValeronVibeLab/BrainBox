@@ -27,7 +27,7 @@ public sealed class LaboratoryHistoryStore
     public LaboratoryHistoryStore(string projectName,string projectRoot,string? historyBase=null)
     {
         var normalizedRoot=Path.GetFullPath(projectRoot).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
-        historyBase??=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","Laboratory","History");
+        historyBase??=Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","Laboratory","History");
         var hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedRoot)))[..10];
         var safeName=string.Concat(projectName.Select(c=>Path.GetInvalidFileNameChars().Contains(c)?'_':c));
         HistoryDirectory=Path.Combine(historyBase,$"{safeName}-{hash}");Directory.CreateDirectory(HistoryDirectory);

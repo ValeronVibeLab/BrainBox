@@ -12,7 +12,7 @@ public sealed class TtsPreferences
     public double Speed { get; set; } = 1.0;
     public int PauseMilliseconds { get; set; }
 
-    static string PathName => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LunaLocalLlm", "tts-settings.json");
+    static string PathName => Path.Combine(BrainBoxData.LocalRoot, "LunaLocalLlm", "tts-settings.json");
     public static TtsPreferences Load()
     {
         try

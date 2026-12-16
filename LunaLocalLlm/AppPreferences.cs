@@ -7,6 +7,8 @@ public sealed class AppPreferences
 {
     public string ModelSource { get; set; } = ModelSourceKind.LocalGguf;
     public string OpenAiModelId { get; set; } = "";
+    public string? StartupContextMode {get;set;}
+    public bool StartupContextInspector {get;set;}
     public string? LastModelPath { get; set; }
     public bool HistoryEnabled { get; set; } = true;
     public bool VoiceEnabled { get; set; } = true;
@@ -19,7 +21,7 @@ public sealed class AppPreferences
     public string Language { get; set; } = "ru";
     public ResponseProcessingPreferences ResponseProcessing { get; set; } = new();
 
-    static string PathName => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","app-settings.json");
+    static string PathName => Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","app-settings.json");
     static readonly JsonSerializerOptions JsonOptions=new(){WriteIndented=true};
 
     public static AppPreferences Load()

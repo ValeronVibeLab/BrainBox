@@ -28,7 +28,7 @@ public sealed class LlamaServer
     public bool SupportsSystemRole { get; private set; }
     public bool SupportsTools { get; private set; }
     public int ContextSize => contextSize;
-    static string StatePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","llama-process.json");
+    static string StatePath => Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","llama-process.json");
     public LlamaServer(string? runtimeDirectory=null)=>this.runtimeDirectory=runtimeDirectory??AppContext.BaseDirectory;
     internal void UseDiagnosticClient(HttpClient client)
     { http=client;SupportsTools=true;SupportsSystemRole=true;contextSize=131072; }

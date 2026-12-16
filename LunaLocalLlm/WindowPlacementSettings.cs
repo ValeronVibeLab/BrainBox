@@ -16,7 +16,7 @@ public sealed class WindowPlacementSettings
     public bool Maximized { get; set; }
 
     static string PathName => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        BrainBoxData.LocalRoot,
         "LunaLocalLlm", "window-settings.json");
 
     public static WindowPlacementSettings Load()

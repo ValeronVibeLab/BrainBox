@@ -13,7 +13,7 @@ public static class ContextInspector
 {
     public static bool Enabled { get; set; }
     internal static string? TestDirectory { get; set; }
-    public static string DirectoryPath => TestDirectory??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","Diagnostics","ContextInspector");
+    public static string DirectoryPath => TestDirectory??Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","Diagnostics","ContextInspector");
     public static void Clear() { if(Directory.Exists(DirectoryPath)) Directory.Delete(DirectoryPath,true); }
     internal static readonly JsonSerializerOptions Options=new(){WriteIndented=true};
     static readonly Regex Credentials=new(@"(?i)\b(?:sk-[a-z0-9_-]{12,}|Bearer\s+[a-z0-9._~+/-]{8,}=*)",RegexOptions.Compiled);

@@ -14,7 +14,7 @@ public sealed class AudioDeviceSettings
     public string? CaptureDeviceId { get; set; }
     public string? RenderDeviceId { get; set; }
 
-    static string SettingsPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LunaLocalLlm", "audio-settings.json");
+    static string SettingsPath => Path.Combine(BrainBoxData.LocalRoot, "LunaLocalLlm", "audio-settings.json");
 
     public static AudioDeviceSettings Load()
     {

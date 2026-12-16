@@ -25,7 +25,7 @@ public sealed class ChatStore
 public static class ChatStorage
 {
     static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
-    public static string DataPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LunaLocalLlm", "chats.json");
+    public static string DataPath => Path.Combine(BrainBoxData.LocalRoot, "LunaLocalLlm", "chats.json");
 
     public static ChatStore Load()
     {

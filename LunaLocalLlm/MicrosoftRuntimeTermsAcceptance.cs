@@ -7,7 +7,7 @@ namespace LunaLocalLlm;
 public static class MicrosoftRuntimeTermsAcceptance
 {
     public const string CurrentTermsVersion = "cpython-3.14.7-ms-distributable-code-v1";
-    public static string DefaultPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LunaLocalLlm", "microsoft-runtime-terms.json");
+    public static string DefaultPath => Path.Combine(BrainBoxData.LocalRoot, "LunaLocalLlm", "microsoft-runtime-terms.json");
 
     public static bool HasAccepted(string path)
     {

@@ -163,7 +163,7 @@ public sealed class LaboratoryProcessRunner
         public string FullOutputPath {get;}
         public BoundedTextBuffer()
         {
-            var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","ProcessOutput");Directory.CreateDirectory(folder);
+            var folder=Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","ProcessOutput");Directory.CreateDirectory(folder);
             FullOutputPath=Path.Combine(folder,$"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.log");
             writer=new StreamWriter(new FileStream(FullOutputPath,FileMode.CreateNew,FileAccess.Write,FileShare.ReadWrite),new UTF8Encoding(false)){AutoFlush=true};
         }

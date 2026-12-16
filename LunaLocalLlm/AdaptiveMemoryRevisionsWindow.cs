@@ -16,7 +16,7 @@ public sealed class AdaptiveMemoryRevisionsWindow : Window
     readonly ListBox files=new(){Width=160};
     readonly TextBox left=new(){IsReadOnly=true,AcceptsReturn=true,VerticalScrollBarVisibility=System.Windows.Controls.ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=System.Windows.Controls.ScrollBarVisibility.Auto};
     readonly TextBox right=new(){IsReadOnly=true,AcceptsReturn=true,VerticalScrollBarVisibility=System.Windows.Controls.ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=System.Windows.Controls.ScrollBarVisibility.Auto};
-    readonly string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","Laboratory","AdaptiveMemory");
+    readonly string root=Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","Laboratory","AdaptiveMemory");
     public AdaptiveMemoryRevisionsWindow()
     {
         Title="Adaptive Memory — редакции";Width=1050;Height=650;WindowStartupLocation=WindowStartupLocation.CenterOwner;

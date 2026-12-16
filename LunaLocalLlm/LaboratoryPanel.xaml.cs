@@ -75,6 +75,15 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
         if(agent!=null)return;agent=laboratoryAgent;workspace=agent.Workspace;JournalList.ItemsSource=workspace.Operations;workspace.Changed+=WorkspaceChanged;observedOperationCount=workspace.Operations.Count;
         synchronizingModes=true;ToolsModeToggle.IsChecked=agent.Enabled;FullAccessToggle.IsChecked=agent.FullAccessEnabled;WorkspacePathBox.Text=workspace.RootPath;RestrictWorkspaceCheckBox.IsChecked=workspace.RestrictToWorkspace;synchronizingModes=false;Refresh(true);
     }
+    public void ApplyStartupContext(string? mode,bool inspector)
+    {
+        ContextModeBox.SelectedIndex=mode switch{"ActiveMemory"=>3,"AdaptiveMemory"=>2,"FullHistory"=>1,_=>0};
+        InspectContext.IsChecked=inspector;
+        if(agent!=null)agent.ContextMode=(AgentContextMode)ContextModeBox.SelectedIndex switch
+        {AgentContextMode.ActiveMemory=>AgentContextMode.ActiveMemory,AgentContextMode.AdaptiveMemory=>AgentContextMode.AdaptiveMemory,AgentContextMode.FullHistory=>AgentContextMode.FullHistory,_=>AgentContextMode.Compacted};
+        ContextInspector.Enabled=inspector;
+    }
+    public string CurrentContextMode=>agent?.ContextMode.ToString()??"unknown";
     public void SetToolsActive(bool active)
     {
         var brush=(Brush)new BrushConverter().ConvertFromString(active?"#C4C2CE":"#2E2D38")!;JournalBorder.BorderBrush=DetailsBorder.BorderBrush=brush;DevelopmentTitle.Foreground=(Brush)new BrushConverter().ConvertFromString(active?"#FFE27A":"#8C8C8C")!;

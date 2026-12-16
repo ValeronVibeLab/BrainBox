@@ -69,7 +69,7 @@ public sealed class ModelProfile
 public sealed class ModelProfileStore
 {
     public Dictionary<string,ModelProfile> Profiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    static string PathName => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","model-profiles.json");
+    static string PathName => Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","model-profiles.json");
     static readonly JsonSerializerOptions JsonOptions=new(){WriteIndented=true};
 
     public static ModelProfileStore Load()

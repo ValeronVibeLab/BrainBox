@@ -12,7 +12,7 @@ public sealed class LaboratoryGenerationLimitException(string message):Exception
 public static class LaboratoryDiagnostics
 {
     static readonly object Gate=new();
-    public static string LogPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","laboratory.log");
+    public static string LogPath=>Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","laboratory.log");
     public static void Log(string text)
     {
         try{lock(Gate){Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);File.AppendAllText(LogPath,$"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} | {text}{Environment.NewLine}");}}
@@ -90,7 +90,7 @@ public sealed class LaboratoryWorkspace
     public event EventHandler? Changed;
     public LaboratoryWorkspace(string? rootPath=null,string? historyBase=null)
     {
-        RootPath=rootPath??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","Laboratory","Projects","Default");
+        RootPath=rootPath??Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","Laboratory","Projects","Default");
         RootPath=Path.GetFullPath(RootPath);ProjectRootPath=RootPath;WorkingDirectory=ProjectRootPath;
         Directory.CreateDirectory(RootPath);EnsureNoReparsePoints(RootPath);
         var projectFile=Path.Combine(RootPath,"PROJECT.md");
@@ -550,7 +550,7 @@ public sealed class LaboratoryAgent
         LaboratoryDiagnostics.Log($"request started: model={modelName}, max_tokens={server.GetLaboratoryMaxTokens(messages,tools)}, context_messages={messages.Count}, source_context_messages={context.Count}, mutation_required={taskGuard.RequiresMutation}");
         Trace("agent_request",0,Guid.Empty,"laboratory_request","Accepted",target:"user request",parameters:JsonSerializer.Serialize(new{message_count=context.Count,user_message_chars=latestUserRequest.Length,tool_definitions=tools.Count,access_restricted=workspace.RestrictToWorkspace,full_access=FullAccessEnabled}),result:"Request accepted. Message content is intentionally not copied into diagnostic metadata.",metricAvailability:"token usage is reported per model response; input token count is not yet available.",contextMessageCount:messages.Count,toolDefinitionCount:tools.Count);
         ActiveMemorySession? active=contextMode==AgentContextMode.ActiveMemory?new ActiveMemorySession(
-            ActiveArchiveRoot??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","Laboratory","ActiveMemory"),requestId):null;
+            ActiveArchiveRoot??Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","Laboratory","ActiveMemory"),requestId):null;
         var reviewTracker=new ActiveReviewTracker(ActiveReviewOptions.Normalize());
         int reviewEvent=0;
         void ReviewTrace(string kind,object detail)
@@ -576,7 +576,7 @@ public sealed class LaboratoryAgent
         var options=AdaptiveOptions.Normalize();
         AdaptiveMemoryState? adaptive=contextMode==AgentContextMode.AdaptiveMemory?new():null;
         AdaptiveMemoryArchive? archive=adaptive==null?null:new AdaptiveMemoryArchive(
-            AdaptiveArchiveRoot??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","Laboratory","AdaptiveMemory"),requestId);
+            AdaptiveArchiveRoot??Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","Laboratory","AdaptiveMemory"),requestId);
         var protectedMessages=new List<object>(messages);
         if(archive!=null)archive.Record("initial",new{messages,tools,options});
         Interlocked.Exchange(ref reviewRequested,0);

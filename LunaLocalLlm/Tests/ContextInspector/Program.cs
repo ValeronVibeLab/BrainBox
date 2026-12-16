@@ -120,6 +120,31 @@ try
     if(!tracker.InstructionSent()||!tracker.InstructionSent()||!tracker.MemoryUpdated()||tracker.Operations!=0||tracker.InstructionSent())throw new Exception("Review reset failed");
     Console.WriteLine("PASS: Active review interval, memory tool exclusion, ignored instruction, successful reset and disabled mode.");
 
+    string searchWorkspace=Path.Combine(root,"search-workspace");Directory.CreateDirectory(searchWorkspace);
+    File.WriteAllText(Path.Combine(searchWorkspace,"snake_game.py"),"print('snake')");
+    using var searchHandler=new SearchScript();
+    using var searchHttp=new HttpClient(searchHandler){BaseAddress=new Uri("http://localhost")};
+    var searchEngine=new HybridModelEngine();searchEngine.UseDiagnosticClient(searchHttp);
+    var searchAgent=new LaboratoryAgent(searchEngine,new LaboratoryWorkspace(searchWorkspace,Path.Combine(root,"search-operations")))
+    {ContextMode=AgentContextMode.ActiveMemory,ActiveArchiveRoot=Path.Combine(root,"search-runs"),ActiveReviewOptions=new(false)};
+    await searchAgent.RunAsync([new ChatMessage("user","Inspect snake_game")],CancellationToken.None);
+    foreach(var body in searchHandler.SearchBodies)
+    {
+        using var requestDoc=JsonDocument.Parse(body);
+        var lastTool=requestDoc.RootElement.GetProperty("messages").EnumerateArray().Last(m=>m.GetProperty("role").GetString()=="tool");
+        using var result=JsonDocument.Parse(lastTool.GetProperty("content").GetString()!);
+        if(result.RootElement.ValueKind!=JsonValueKind.Array||result.RootElement.GetArrayLength()==0)throw new Exception("Search output missing");
+        foreach(var op in result.RootElement.EnumerateArray())
+            if(op.EnumerateObject().Count()!=4||!op.TryGetProperty("number",out _)||!op.TryGetProperty("tool",out _)||!op.TryGetProperty("arguments",out _)||!op.TryGetProperty("result",out _))
+                throw new Exception("Unexpected search fields");
+        if(!Directory.GetFiles(snapshots,"request.json",SearchOption.AllDirectories).Any(f=>{
+            using var snapshot=JsonDocument.Parse(File.ReadAllText(f));
+            return snapshot.RootElement.GetProperty("data").GetProperty("utf8_body").GetString()==body;
+        }))throw new Exception("Inspector request does not match transmitted body");
+    }
+    if(searchHandler.SearchBodies.Count!=2)throw new Exception("Both search modes not exercised");
+    Console.WriteLine("PASS: Search and recent results verified in transmitted requests and Context Inspector.");
+
 }
 finally{ContextInspector.Enabled=false;ContextInspector.TestDirectory=null;}
 
@@ -198,6 +223,26 @@ sealed class ReviewScript:HttpMessageHandler
             string arguments=n==8?"{\"text\":\"fact\"}":"{}";
             message=new{role="assistant",content=(string?)null,tool_calls=new[]{new{id="review-call"+n,type="function",function=new{name,arguments}}}};
         }
+        return Reply(JsonSerializer.Serialize(new{choices=new[]{new{message,finish_reason="stop"}},usage=new{prompt_tokens=100,completion_tokens=20}}));
+    }
+    static HttpResponseMessage Reply(string json)=>new(HttpStatusCode.OK){Content=new StringContent(json,Encoding.UTF8,"application/json")};
+}
+
+sealed class SearchScript:HttpMessageHandler
+{
+    int step;
+    public List<string> SearchBodies {get;}=[];
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+    {
+        string path=request.RequestUri!.AbsolutePath;
+        if(path=="/apply-template")return Reply("{\"prompt\":\"test\"}");
+        if(path=="/tokenize")return Reply("{\"tokens\":[1]}");
+        string body=await request.Content!.ReadAsStringAsync(token);
+        step++;
+        if(step is 3 or 4)SearchBodies.Add(body);
+        object message=step>=4?new{role="assistant",content="Done"}:new{role="assistant",content=(string?)null,tool_calls=new[]{new{
+            id="search-call"+step,type="function",function=new{name=step==1?"list_files":"history_search",arguments=step==1?"{}":step==2?"{\"query\":\"snake_game\",\"limit\":10}":"{\"recent\":true,\"limit\":5}"}
+        }}};
         return Reply(JsonSerializer.Serialize(new{choices=new[]{new{message,finish_reason="stop"}},usage=new{prompt_tokens=100,completion_tokens=20}}));
     }
     static HttpResponseMessage Reply(string json)=>new(HttpStatusCode.OK){Content=new StringContent(json,Encoding.UTF8,"application/json")};

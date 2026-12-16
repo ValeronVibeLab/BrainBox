@@ -141,7 +141,11 @@ public sealed class LaboratoryWorkspace
         {
             var directory=pending.Pop();foreach(var path in Directory.EnumerateFileSystemEntries(directory).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase))
             {
-                var attributes=File.GetAttributes(path);if((attributes&FileAttributes.ReparsePoint)!=0)continue;var isDirectory=(attributes&FileAttributes.Directory)!=0;if(isDirectory&&OverviewServiceDirectories.Contains(Path.GetFileName(path)))continue;
+                var attributes=File.GetAttributes(path);if((attributes&FileAttributes.ReparsePoint)!=0)continue;var isDirectory=(attributes&FileAttributes.Directory)!=0;if(isDirectory&&DirectoryExclusion(path) is { } reason)
+                {
+                    
+                    LaboratoryDiagnostics.Log($"filesystem traversal excluded: {path}; reason={reason}");continue;
+                }
                 result.Add(Path.GetRelativePath(folder,path)+(isDirectory?Path.DirectorySeparatorChar.ToString():""));if(isDirectory)pending.Push(path);if(result.Count>=600)break;
             }
         }
@@ -362,13 +366,13 @@ public sealed class LaboratoryWorkspace
     {
         var pattern=args.TryGetProperty("pattern",out var p)&&p.ValueKind==JsonValueKind.String?p.GetString()??"*":"*";
         var relative=args.TryGetProperty("path",out var path)&&path.ValueKind==JsonValueKind.String?path.GetString()??".":".";
-        var root=SafeDirectoryPath(relative);var needle=pattern.Replace("*","",StringComparison.Ordinal);
+        var root=LaboratoryPathResolver.ResolveDirectory(relative,RootPath,ExecutionContext(),true);var needle=pattern.Replace("*","",StringComparison.Ordinal);
         var result=EnumerateFilesWithoutReparsePoints(root,10_000).Where(x=>Path.GetFileName(x).Contains(needle,StringComparison.OrdinalIgnoreCase)).Take(100).Select(x=>Path.GetRelativePath(RootPath,x)).ToArray();
         return new(JsonSerializer.Serialize(result),relative);
     }
     LaboratoryToolResult SearchText(JsonElement args)
     {
-        var query=Required(args,"query");var relative=args.TryGetProperty("path",out var p)&&p.ValueKind==JsonValueKind.String?p.GetString()??".":".";var root=SafeDirectoryPath(relative);var matches=new List<string>();
+        var query=Required(args,"query");var relative=args.TryGetProperty("path",out var p)&&p.ValueKind==JsonValueKind.String?p.GetString()??".":".";var root=LaboratoryPathResolver.ResolveDirectory(relative,RootPath,ExecutionContext(),true);var matches=new List<string>();
         foreach(var file in EnumerateFilesWithoutReparsePoints(root,10_000).Take(1000))
         {
             if(!AllowedExtensions.Contains(Path.GetExtension(file)))continue;
@@ -433,6 +437,13 @@ public sealed class LaboratoryWorkspace
         EnsureNoReparseTree(path);
         Directory.Delete(path,true);return new("OK: directory deleted",relative);
     }
+    static string? DirectoryExclusion(string path)
+    {
+        string name=Path.GetFileName(path);
+        if(File.Exists(Path.Combine(path,"pyvenv.cfg"))||name.Equals(".venv",StringComparison.OrdinalIgnoreCase)||name.Equals("venv",StringComparison.OrdinalIgnoreCase)||
+            System.Text.RegularExpressions.Regex.IsMatch(name,@"^\.?venv[0-9._-]+$",System.Text.RegularExpressions.RegexOptions.IgnoreCase))return "python environment";
+        return OverviewServiceDirectories.Contains(name)?"service directory":null;
+    }
     static IEnumerable<string> EnumerateFilesWithoutReparsePoints(string root,int maximumEntries)
     {
         var pending=new Stack<string>();pending.Push(root);var inspected=0;
@@ -444,7 +455,12 @@ public sealed class LaboratoryWorkspace
                 if(++inspected>maximumEntries)yield break;
                 FileAttributes attributes;try{attributes=File.GetAttributes(entry);}catch{continue;}
                 if((attributes&FileAttributes.ReparsePoint)!=0)continue;
-                if((attributes&FileAttributes.Directory)!=0)pending.Push(entry);else yield return entry;
+                if((attributes&FileAttributes.Directory)!=0)
+                {
+                    if(DirectoryExclusion(entry) is { } reason){LaboratoryDiagnostics.Log($"filesystem traversal excluded: {entry}; reason={reason}");continue;}
+                    pending.Push(entry);
+                }
+                else yield return entry;
             }
         }
     }
@@ -501,6 +517,7 @@ public sealed class LaboratoryAgent
     internal string? ProjectArchiveRoot {get;set;}
     internal string? StructuredArchiveRoot {get;set;}
     internal string? ReflectiveArchiveRoot {get;set;}
+    public int ReflectiveInterval {get;set;}=5;
     int reviewRequested;
     public void RequestMemoryReview()=>Interlocked.Exchange(ref reviewRequested,1);
     public AgentContextMode ContextMode { get; set; }=AgentContextMode.Compacted;
@@ -613,26 +630,38 @@ public sealed class LaboratoryAgent
             token.ThrowIfCancellationRequested();
             if(reflective&&reflection.Pending)
             {
-                var analysisMessages=new List<object>{new{role="system",content=ReflectivePlan.AnalysisInstruction},new{role="user",content=ReflectivePlan.Encode(new{task=activeBase.Skip(1),previous_plan=reflection.Plan,last_group=reflection.LastGroup})}};
+                var analysisMessages=new List<object>{new{role="system",content=ReflectivePlan.AnalysisInstruction},new{role="user",content=ReflectivePlan.Encode(new{task=activeBase.Skip(1),previous_plan=reflection.Plan,cycle=reflection.Cycle,cycle_history=reflection.CycleHistory,completion_candidate=reflection.Candidate})}};
                 var analysisClock=Stopwatch.StartNew();
                 StatusChanged?.Invoke(this,"Анализ результата и обновление плана");
                 active!.Record("reflection-start",new{reflection.Version,analysisMessages});
                 int budget=await server.GetFullHistoryBudgetAsync(analysisMessages,Array.Empty<object>(),token);
                 if(budget<256)throw new LaboratoryGenerationLimitException("Недостаточно контекста для анализа результата.");
                 var snapshotAnalysis=inspect?new ContextSnapshot(inspectionSession,requestId,Guid.NewGuid(),step,new{messages=analysisMessages},new{phase="analysis",reflection.Version}):null;
+                bool complete=false;
                 try
                 {
                     var analysis=await server.ToolChatAsync(analysisMessages,Array.Empty<object>(),false,token,budget,snapshotAnalysis);
                     LastUsage=LastUsage.Add(analysis.PromptTokens,analysis.CompletionTokens,analysisClock.Elapsed.TotalSeconds);
                     if(analysis.ToolCalls.Count!=0||string.IsNullOrWhiteSpace(analysis.Content)||analysis.FinishReason=="length")throw new FormatException("Incomplete reflective plan.");
-                    var previous=reflection.Plan;reflection.Accept(analysis.Content);
+                    var previous=reflection.Plan;
+                    complete=reflection.Candidate!=null&&analysis.Content.TrimStart().StartsWith("COMPLETE",StringComparison.OrdinalIgnoreCase);
+                    active.Record("reflection-cycle",new{reflection.Cycle,history=reflection.CycleHistory,candidate=reflection.Candidate});
+                    reflection.Accept(analysis.Content);
                     active.Record("plan-version",new{reflection.Version,previous,plan=reflection.Plan,analysis.PromptTokens,analysis.CompletionTokens,elapsedMs=analysisClock.ElapsedMilliseconds});
                     if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"plan-{reflection.Version:D5}.json"),new{phase="analysis-completed",previous,plan=reflection.Plan,reflection.Version,plan_chars=reflection.Plan.Length,work_operations=reflection.WorkOperations,analysis_count=reflection.Version,analysis.PromptTokens,analysis.CompletionTokens,elapsedMs=analysisClock.ElapsedMilliseconds});
                 }
                 catch(Exception error){active.Record("reflection-failed",new{error=error.GetType().Name,reflection.Plan});throw;}
                 messages.Clear();messages.AddRange(activeBase);
                 messages.Add(new{role="user",content="Рабочий план:\n"+reflection.Plan});
-                messages.AddRange(reflection.LastGroup);reflection.Pending=false;
+                reflection.CycleHistory.Clear();reflection.Iterations=0;reflection.Cycle++;reflection.Pending=false;
+                if(complete&&reflection.Candidate is { } finished)
+                {
+                    var verdict=taskGuard.EvaluateText(finished);
+                    if(verdict==LaboratoryCompletionDecision.Accept)return finished;
+                    reflection.Candidate=null;
+                }
+                reflection.Candidate=null;
+
             }
             if(adaptive!=null)
             {
@@ -756,6 +785,12 @@ public sealed class LaboratoryAgent
                 if(active!=null&&reviewTracker.AwaitingResponse)ReviewTrace("instruction-ignored",new{reason="text response without memory update"});
                 Trace("model_decision",step,turnId,"laboratory_agent","TextResponse",target:"no tool calls",result:response.Content,toolCallCount:0,finishReason:response.FinishReason,promptTokens:response.PromptTokens,completionTokens:response.CompletionTokens);
                 AddTransient(response.Message);
+                if(reflective)
+                {
+                    reflection.Candidate=response.Content;reflection.Pending=true;
+
+                    continue;
+                }
                 var decision=taskGuard.EvaluateText(response.Content);
                 if(decision==LaboratoryCompletionDecision.RetryForMutation)
                 {
@@ -848,6 +883,8 @@ public sealed class LaboratoryAgent
                 LaboratoryDiagnostics.Log($"tool completed: name={call.Name}, target={result.Target}, outcome={result.Outcome}, error_kind={result.ErrorKind??"n/a"}, state_changed={result.StateChanged?.ToString()??"unknown"}, exit_code={result.ExitCode?.ToString()??"n/a"}, resolved_path={result.ResolvedPath??"n/a"}, cwd={result.WorkingDirectory??"n/a"}, stdout_ref={result.StandardOutputReference??"n/a"}, stderr_ref={result.StandardErrorReference??"n/a"}, error={result.IsError}, result_chars={result.Text.Length}");
                 var repetitionWarning=actionMonitor.Observe(call.Name,call.Arguments.GetRawText(),result.Text,result.IsError);
                 if(repetitionWarning!=null){LaboratoryDiagnostics.Log($"agent progress warning: {repetitionWarning}");progressWarnings.Add(repetitionWarning);}
+                if(reflective&&call.Name is "list_files" or "find_files" or "search_text")
+                    LaboratoryDiagnostics.Log($"reflective file result: tool={call.Name}, chars={result.Text.Length}, lines={result.Text.Count(c=>c=='\n')+1}, cycle={reflection.Cycle}, iterations={reflection.Iterations}");
                 taskGuard.RecordToolResult(call.Name,result.IsError,result.Text,result.Outcome);
                 if(active!=null)active.Record("tool-result",new{call.Id,call.Name,arguments=call.Arguments,result});
                 if(project!=null)project.RecordMessage(new{role="tool",tool_call_id=call.Id,content=call.Name=="history_search"&&call.Arguments.TryGetProperty("scope",out var historyScope)&&historyScope.GetString()=="messages"?"Страница истории прочитана. Полный ответ сохранён в history.jsonl.":result.Text});
@@ -917,7 +954,10 @@ public sealed class LaboratoryAgent
                 messages.Clear();messages.AddRange(activeBase);
                 if(reflective)
                     {
-                        reflection.LastGroup=new List<object>(turnMessages);reflection.WorkOperations+=response.ToolCalls.Count(c=>c.Name!="history_search");reflection.Pending=true;
+                        reflection.LastGroup=new List<object>(turnMessages);
+                        reflection.CycleHistory.AddRange(turnMessages);
+                        if(response.ToolCalls.Any(c=>c.Name!="history_search")){reflection.Iterations++;reflection.WorkOperations++;}
+                        reflection.Pending=reflection.Iterations>=Math.Clamp(ReflectiveInterval,1,100);
                         reflection.RecordMessage(ActiveMemorySession.ReadableAssistantMessage(response.Message));
                         active.Record("reflection-work",new{messages=turnMessages});
                     }
@@ -930,7 +970,12 @@ public sealed class LaboratoryAgent
                     }
                     else if(project!=null)messages.Add(new {role="user",content="Состояние проекта и задачи (данные):\n"+ProjectStateMemory.Serialize(project.Context())});
                 else if(!reflective&&!notebookInLastGroup)messages.Add(new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
-                if(structured==null&&!reflective)messages.AddRange(turnMessages.Take(response.ToolCalls.Count+1));
+                if(reflective)
+                {
+                    messages.Add(new{role="user",content="Рабочий план:\n"+reflection.Plan});
+                    messages.AddRange(reflection.CycleHistory);
+                }
+                else if(structured==null)messages.AddRange(turnMessages.Take(response.ToolCalls.Count+1));
                 continue;
             }
             if(adaptive!=null){adaptive.CompleteGroup(turnMessages);archive!.Record("completed-group",new{messages=turnMessages});continue;}

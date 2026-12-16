@@ -17,6 +17,13 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public event Action<bool>? WorkspaceRestrictionChanged;
     public event Action? StopTaskRequested;
 
+    public event Action<int>? ReflectiveIntervalChanged;
+    void ReflectiveSettings_Click(object sender,RoutedEventArgs e)
+    {
+        if(agent==null)return;
+        var dialog=new ActiveReviewSettingsWindow(new(true,agent.ReflectiveInterval)){Owner=Window.GetWindow(this),Title="Интервал анализа Reflective Agent"};
+        if(dialog.ShowDialog()==true){agent.ReflectiveInterval=dialog.Options.Interval;ReflectiveIntervalChanged?.Invoke(agent.ReflectiveInterval);}
+    }
     public event Action<ActiveReviewOptions>? ActiveReviewOptionsChanged;
     void ActiveReviewSettings_Click(object sender,RoutedEventArgs e)
     {

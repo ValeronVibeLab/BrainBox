@@ -97,6 +97,15 @@ try
     activeStore.Record("tool-result",new{Name="memory_read",arguments=new{},result=new{Text="private memory"}});
     using var recent=JsonDocument.Parse(Execute("history_search",new{recent=true,limit=5}));
     if(recent.RootElement.GetArrayLength()!=5||recent.RootElement[0].GetProperty("number").GetInt32()!=7||recent.RootElement.GetRawText().Contains("SYSTEM SECRET")||recent.RootElement.GetRawText().Contains("TOOL DEFINITIONS"))throw new Exception("Recent operations projection failed");
+    string longCode=string.Concat(Enumerable.Repeat("def пример(): return 'Привет'\n",2000));
+    activeStore.Record("tool-result",new{Name="read_file",arguments=new{path="code.py"},result=new{Text=longCode}});
+    using var shortened=JsonDocument.Parse(Execute("history_search",new{recent=true,limit=1}));
+    var partial=shortened.RootElement[0].GetProperty("result");
+    if(partial.GetProperty("complete").GetBoolean()||partial.GetProperty("total_chars").GetInt32()!=longCode.Length)throw new Exception("Truncation not declared");
+    using var full=JsonDocument.Parse(Execute("history_search",new{operation=8}));
+    if(full.RootElement[0].GetProperty("result").GetString()!=longCode)throw new Exception("Original result lost");
+    using var page=JsonDocument.Parse(Execute("history_search",new{operation=8,offset=10,length=20}));
+    if(page.RootElement[0].GetProperty("result").GetProperty("text").GetString()!=longCode.Substring(10,20))throw new Exception("Result paging failed");
     if(!File.ReadAllText(Path.Combine(activeStore.DirectoryPath,"history.jsonl")).Contains("Ошибка проверки"))throw new Exception("History lost");
     using var activeHandler=new AdaptiveScript(false);
     using var activeHttp=new HttpClient(activeHandler){BaseAddress=new Uri("http://localhost")};
@@ -150,6 +159,40 @@ try
     }
     if(searchHandler.SearchBodies.Count!=2)throw new Exception("Both search modes not exercised");
     Console.WriteLine("PASS: Search and recent results verified in transmitted requests and Context Inspector.");
+
+    if(Environment.GetEnvironmentVariable("BRAINBOX_FLOW_ROOT") is { } flowRoot)
+    {
+        string flowWorkspace=Path.Combine(flowRoot,"workspace");Directory.CreateDirectory(flowWorkspace);
+        string code=string.Join("\n",Enumerable.Repeat("# Проверка исходного кода\ndef пример():\n    return 'Привет, мир!'\n",300));
+        File.WriteAllText(Path.Combine(flowWorkspace,"example.py"),code);
+        string capture=Path.Combine(flowRoot,Environment.GetEnvironmentVariable("BRAINBOX_FLOW_PHASE")??"capture");
+        Directory.CreateDirectory(capture);
+        using var flowHandler=new FlowScript(capture);
+        using var flowHttp=new HttpClient(flowHandler){BaseAddress=new Uri("http://localhost")};
+        var flowEngine=new HybridModelEngine();flowEngine.UseDiagnosticClient(flowHttp);
+        var flowAgent=new LaboratoryAgent(flowEngine,new LaboratoryWorkspace(flowWorkspace,Path.Combine(flowRoot,"operations")))
+        {ContextMode=AgentContextMode.ActiveMemory,ActiveArchiveRoot=Path.Combine(flowRoot,"runs"),ActiveReviewOptions=new(false)};
+        await flowAgent.RunAsync([new ChatMessage("user","Проверь исходный код проекта.")],CancellationToken.None);
+        if(Environment.GetEnvironmentVariable("BRAINBOX_FLOW_PHASE")=="after")
+        {
+            using var secondRequest=JsonDocument.Parse(File.ReadAllText(Path.Combine(capture,"request-02.json")));
+            if(!secondRequest.RootElement.GetProperty("messages").EnumerateArray().Any(m=>m.GetProperty("role").GetString()=="tool"&&m.GetProperty("content").GetString()==code))throw new Exception("Long source was changed");
+            using var thirdRequest=JsonDocument.Parse(File.ReadAllText(Path.Combine(capture,"request-03.json")));
+            var write=thirdRequest.RootElement.GetProperty("messages").EnumerateArray().Last(m=>m.GetProperty("role").GetString()=="tool");
+            using var receipt=JsonDocument.Parse(write.GetProperty("content").GetString()!);
+            if(receipt.RootElement.EnumerateObject().Count()!=2)throw new Exception("Write receipt repeats text");
+            using var fourthRequest=JsonDocument.Parse(File.ReadAllText(Path.Combine(capture,"request-04.json")));
+            if(fourthRequest.RootElement.GetProperty("messages").EnumerateArray().Any(m=>m.TryGetProperty("content",out var c)&&c.ValueKind==JsonValueKind.String&&(c.GetString()??"").StartsWith("Записная книжка (данные):")))throw new Exception("Notebook duplicated beside full read");
+            foreach(var file in Directory.GetFiles(capture,"request-*.json"))
+            {
+                string body=File.ReadAllText(file);
+                if(!Directory.GetFiles(snapshots,"request.json",SearchOption.AllDirectories).Any(f=>{
+                    using var snap=JsonDocument.Parse(File.ReadAllText(f));
+                    return snap.RootElement.GetProperty("data").GetProperty("utf8_body").GetString()==body;
+                }))throw new Exception("Flow request differs from Inspector snapshot");
+            }
+        }
+    }
 
 }
 finally{ContextInspector.Enabled=false;ContextInspector.TestDirectory=null;}
@@ -259,6 +302,32 @@ sealed class SearchScript:HttpMessageHandler
         object message=step>=4?new{role="assistant",content="Done"}:new{role="assistant",content=(string?)null,tool_calls=new[]{new{
             id="search-call"+step,type="function",function=new{name=step==1?"list_files":"history_search",arguments=step==1?"{}":step==2?"{\"query\":\"snake_game\",\"limit\":10}":"{\"recent\":true,\"limit\":5}"}
         }}};
+        return Reply(JsonSerializer.Serialize(new{choices=new[]{new{message,finish_reason="stop"}},usage=new{prompt_tokens=100,completion_tokens=20}}));
+    }
+    static HttpResponseMessage Reply(string json)=>new(HttpStatusCode.OK){Content=new StringContent(json,Encoding.UTF8,"application/json")};
+}
+
+sealed class FlowScript(string capture):HttpMessageHandler
+{
+    int step;
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+    {
+        string path=request.RequestUri!.AbsolutePath;
+        if(path=="/apply-template")return Reply("{\"prompt\":\"test\"}");
+        if(path=="/tokenize")return Reply("{\"tokens\":[1]}");
+        string body=await request.Content!.ReadAsStringAsync(token);
+        File.WriteAllText(Path.Combine(capture,$"request-{++step:D2}.json"),body,new UTF8Encoding(false));
+        object message;
+        if(step>=6)message=new{role="assistant",content="Готово"};
+        else
+        {
+            string name=step switch{1=>"read_file",2=>"memory_write",3=>"memory_read",4=>"history_search",_=>"history_search"};
+            string arguments=step switch{
+                1=>"{\"path\":\"example.py\"}",
+                2=>JsonSerializer.Serialize(new{id="project_analysis",text="Проверен русский исходный код. Решение подтверждено."},new JsonSerializerOptions{Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping}),
+                3=>"{}",4=>"{\"query\":\"пример\",\"limit\":5}",_=>"{\"recent\":true,\"limit\":5}"};
+            message=new{role="assistant",content=(string?)null,tool_calls=new[]{new{id="flow"+step,type="function",function=new{name,arguments}}}};
+        }
         return Reply(JsonSerializer.Serialize(new{choices=new[]{new{message,finish_reason="stop"}},usage=new{prompt_tokens=100,completion_tokens=20}}));
     }
     static HttpResponseMessage Reply(string json)=>new(HttpStatusCode.OK){Content=new StringContent(json,Encoding.UTF8,"application/json")};

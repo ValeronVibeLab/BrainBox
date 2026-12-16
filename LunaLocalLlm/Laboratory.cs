@@ -739,6 +739,7 @@ public sealed class LaboratoryAgent
             usedTools=true;
             var completedToolResults=new List<object>();var completedSummary=new List<string>();var memoryOutcomes=new List<string>();var progressWarnings=new List<string>();var interrupted=false;
             var callIndex=0;
+            bool notebookInLastGroup=false;
             foreach(var call in response.ToolCalls)
             {
                 var thisCallIndex=callIndex++;var target=LaboratoryWorkspace.DescribeTarget(call.Arguments);var correlationId=Guid.NewGuid();var toolClock=Stopwatch.StartNew();
@@ -771,6 +772,11 @@ public sealed class LaboratoryAgent
                         string beforeNotebook=active.Notebook();
                         string text=active.Execute(call.Name,call.Arguments);
                         notebookChanged=beforeNotebook!=active.Notebook();
+                        if(!text.StartsWith("ERROR:",StringComparison.Ordinal))
+                        {
+                            if(call.Name=="memory_read"&&!call.Arguments.TryGetProperty("id",out _))notebookInLastGroup=true;
+                            if(call.Name=="memory_write")notebookInLastGroup=false;
+                        }
                         result=new LaboratoryToolResult(text,target,IsError:text.StartsWith("ERROR:",StringComparison.Ordinal));
                         active.Record("memory-tool",new{call.Name,arguments=call.Arguments,result=result.Text,notebook=active.Notebook()});
                         if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"memory-{correlationId:N}.json"),new{call.Name,arguments=call.Arguments,result=result.Text,notebook=active.Notebook()});
@@ -801,9 +807,9 @@ public sealed class LaboratoryAgent
                     }
                 }
                 var denied=result.Outcome==LaboratoryToolOutcome.Denied;if(archive!=null)archive.Record("raw-tool-result",new{correlationId,call.Id,call.Name,result});
-                var contextResult=denied?null:adaptive!=null||result.Text.Length<=12_000?result.Text:result.Text[..6_000]+"\n[... середина вывода опущена; полная запись в журнале и файлах вывода ...]\n"+result.Text[^6_000..];
-                if(adaptive==null&&result.Text.Length>12_000)LaboratoryDiagnostics.Log($"tool result truncated for model: name={call.Name}, original_chars={result.Text.Length}, sent_chars={contextResult!.Length}, correlation={correlationId}");
-                workspace.RecordOperation(new LaboratoryOperation{CorrelationId=correlationId,RequestId=requestId,Actor="BrainBox",ModelName=modelName,Tool=call.Name,Status=result.Status??(result.IsError?"Failed":"Succeeded"),Outcome=result.Outcome.ToString(),ErrorKind=result.ErrorKind??(result.IsError?result.Outcome.ToString().ToLowerInvariant():null),ExitCode=result.ExitCode,ResolvedPath=result.ResolvedPath,WorkingDirectory=result.WorkingDirectory,StandardOutputReference=result.StandardOutputReference,StandardErrorReference=result.StandardErrorReference,StateChanged=result.StateChanged,Target=result.Target,Parameters=call.Arguments.GetRawText(),Result=result.Text,Before=result.Before,After=result.After,IsError=result.IsError,DiagnosticStage="tool_execution_result",AgentStep=step,TurnId=turnId,ToolCallIndex=thisCallIndex,ToolCallId=call.Id,ToolCallCount=response.ToolCalls.Count,DurationMilliseconds=(long)toolClock.Elapsed.TotalMilliseconds,MetricAvailability=result.ExecutionDurationMilliseconds is null?"total tool elapsed measured; isolated process execution duration unavailable":"total tool elapsed and child process execution duration measured",PermissionStatus=result.PermissionDecision??observedPermissionStatus,ExecutionDurationMilliseconds=result.ExecutionDurationMilliseconds,FailurePhase=result.FailurePhase,ExceptionType=result.ExceptionType,ExceptionHResult=result.ExceptionHResult,DiagnosticDetail=result.DiagnosticDetail,ResultSentToModel=contextResult,ResultTruncatedBeforeModel=adaptive==null&&result.Text.Length>12_000});
+                var contextResult=denied?null:active!=null||adaptive!=null||result.Text.Length<=12_000?result.Text:result.Text[..6_000]+"\n[... середина вывода опущена; полная запись в журнале и файлах вывода ...]\n"+result.Text[^6_000..];
+                if(active==null&&adaptive==null&&result.Text.Length>12_000)LaboratoryDiagnostics.Log($"tool result truncated for model: name={call.Name}, original_chars={result.Text.Length}, sent_chars={contextResult!.Length}, correlation={correlationId}");
+                workspace.RecordOperation(new LaboratoryOperation{CorrelationId=correlationId,RequestId=requestId,Actor="BrainBox",ModelName=modelName,Tool=call.Name,Status=result.Status??(result.IsError?"Failed":"Succeeded"),Outcome=result.Outcome.ToString(),ErrorKind=result.ErrorKind??(result.IsError?result.Outcome.ToString().ToLowerInvariant():null),ExitCode=result.ExitCode,ResolvedPath=result.ResolvedPath,WorkingDirectory=result.WorkingDirectory,StandardOutputReference=result.StandardOutputReference,StandardErrorReference=result.StandardErrorReference,StateChanged=result.StateChanged,Target=result.Target,Parameters=call.Arguments.GetRawText(),Result=result.Text,Before=result.Before,After=result.After,IsError=result.IsError,DiagnosticStage="tool_execution_result",AgentStep=step,TurnId=turnId,ToolCallIndex=thisCallIndex,ToolCallId=call.Id,ToolCallCount=response.ToolCalls.Count,DurationMilliseconds=(long)toolClock.Elapsed.TotalMilliseconds,MetricAvailability=result.ExecutionDurationMilliseconds is null?"total tool elapsed measured; isolated process execution duration unavailable":"total tool elapsed and child process execution duration measured",PermissionStatus=result.PermissionDecision??observedPermissionStatus,ExecutionDurationMilliseconds=result.ExecutionDurationMilliseconds,FailurePhase=result.FailurePhase,ExceptionType=result.ExceptionType,ExceptionHResult=result.ExceptionHResult,DiagnosticDetail=result.DiagnosticDetail,ResultSentToModel=contextResult,ResultTruncatedBeforeModel=active==null&&adaptive==null&&result.Text.Length>12_000});
                 if(result.Outcome==LaboratoryToolOutcome.Denied)
                 {
                     LaboratoryDiagnostics.Log($"agent request stopped after user denied execution: tool={call.Name}, request_id={requestId}");
@@ -835,14 +841,14 @@ public sealed class LaboratoryAgent
                 LaboratoryDiagnostics.Log($"tool turn safely interrupted after {completedToolResults.Count} completed operation(s)");
                 continue;
             }
-            var turnMessages=new List<object>{response.Message};turnMessages.AddRange(completedToolResults);
+            var turnMessages=new List<object>{active!=null?ActiveMemorySession.ReadableAssistantMessage(response.Message):response.Message};turnMessages.AddRange(completedToolResults);
             if(progressWarnings.Count>0&&active==null){turnMessages.Add(new {role="user",content="Диагностика BrainBox: несколько одинаковых результатов без видимого продвижения. Проверь первопричину и пересмотри стратегию, если повтор не является необходимым ожиданием или проверкой. " + string.Join(" ",progressWarnings)});LaboratoryDiagnostics.Log($"agent progress notice sent: count={progressWarnings.Count}");}
             messages.AddRange(turnMessages);
             if(active!=null)
             {
                 active.Record("completed-group",new{messages=turnMessages});
                 messages.Clear();messages.AddRange(activeBase);
-                messages.Add(new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
+                if(!notebookInLastGroup)messages.Add(new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
                 messages.AddRange(turnMessages.Take(response.ToolCalls.Count+1));
                 continue;
             }

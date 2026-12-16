@@ -30,6 +30,8 @@ public sealed class LlamaServer
     public int ContextSize => contextSize;
     static string StatePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","llama-process.json");
     public LlamaServer(string? runtimeDirectory=null)=>this.runtimeDirectory=runtimeDirectory??AppContext.BaseDirectory;
+    internal void UseDiagnosticClient(HttpClient client)
+    { http=client;SupportsTools=true;SupportsSystemRole=true;contextSize=131072; }
 
     public async Task StartAsync(string model,ModelProfile? profile=null)
     {
@@ -212,13 +214,14 @@ public sealed class LlamaServer
         return new(hasContent,hadReasoning,finishReason,promptTokens,completionTokens,firstTokenAt,generationDuration);
     }
 
-    public async Task<ToolChatResult> ToolChatAsync(IReadOnlyList<object> messages,IReadOnlyList<object> tools,bool requireTool,CancellationToken cancellationToken,int? maxTokensOverride=null)
+    internal async Task<ToolChatResult> ToolChatAsync(IReadOnlyList<object> messages,IReadOnlyList<object> tools,bool requireTool,CancellationToken cancellationToken,int? maxTokensOverride=null,ContextSnapshot? snapshot=null)
     {
         if(http==null)throw new InvalidOperationException(AppText.Pick("Движок не загружен.","Engine is not loaded."));
         if(!SupportsTools)throw new InvalidOperationException(AppText.Pick("Шаблон загруженной модели не поддерживает вызовы инструментов.","The loaded model template does not support tool calls."));
         var maxTokens=maxTokensOverride??activeProfile.MaxTokens;if(maxTokens<1)throw new ArgumentOutOfRangeException(nameof(maxTokensOverride));
         var request=new Dictionary<string,object>{{"model","local"},{"messages",messages},{"tools",tools},{"tool_choice",requireTool?"required":"auto"},{"stream",false},{"temperature",activeProfile.Temperature},{"top_p",activeProfile.TopP},{"top_k",activeProfile.TopK},{"min_p",activeProfile.MinP},{"repeat_penalty",activeProfile.RepeatPenalty},{"frequency_penalty",activeProfile.FrequencyPenalty},{"presence_penalty",activeProfile.PresencePenalty},{"seed",activeProfile.Seed},{"max_tokens",maxTokens},{"chat_template_kwargs",new{enable_thinking=false}}};
-        using var response=await http.PostAsJsonAsync("/v1/chat/completions",request,cancellationToken);
+        using var diagnosticRequest=snapshot==null?null:new HttpRequestMessage(HttpMethod.Post,"/v1/chat/completions");
+        using var response=snapshot==null?await http.PostAsJsonAsync("/v1/chat/completions",request,cancellationToken):await ContextInspector.SendAsync(http,diagnosticRequest!,request,snapshot,cancellationToken);
         if(!response.IsSuccessStatusCode)
         {
             var details=await response.Content.ReadAsStringAsync(cancellationToken);

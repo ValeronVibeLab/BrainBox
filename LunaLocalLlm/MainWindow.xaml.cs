@@ -417,7 +417,7 @@ public partial class MainWindow : Window
             if(speechEnabled){try{tts.CleanResponseText=appPreferences.ResponseProcessing.CleanTextForSpeech;await tts.StartAsync(gen.Token);tts.BeginSpeech(gen.Token);}catch(Exception error){speechEnabled=false;VoiceCheck.IsChecked=false;tts.Stop();AudioDiagnostics.Log($"Lira startup failed: {error.Message}");BrainBoxDialog.Show(this,AppText.Pick("Озвучка","Voice"),AppText.Pick("Озвучка недоступна","Voice unavailable"),error.Message,BrainBoxDialogKind.Warning);}}
             if(laboratoryRequest)
             {
-                SetVoiceStatus(laboratory.ThinkingStatus);var laboratoryResponse=await laboratory.RunAsync(messages,gen.Token,laboratorySupplements);answer.Append(laboratoryResponse);modelText??=AddMessage(AppText.ModelSender,"","#B58BDD",false);displayQueue.Enqueue(laboratoryResponse);if(speechEnabled)speech.Append(laboratoryResponse);
+                SetVoiceStatus(laboratory.ThinkingStatus);var laboratoryResponse=await laboratory.RunAsync(messages,gen.Token,laboratorySupplements,activeChat.Messages);answer.Append(laboratoryResponse);modelText??=AddMessage(AppText.ModelSender,"","#B58BDD",false);displayQueue.Enqueue(laboratoryResponse);if(speechEnabled)speech.Append(laboratoryResponse);
             }
             else
             {

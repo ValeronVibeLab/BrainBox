@@ -18,6 +18,15 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public event Action? StopTaskRequested;
 
     public LaboratoryPanel(){InitializeComponent();ApplyLanguage();}
+    void InspectorChanged(object sender,RoutedEventArgs e)
+    {
+        ContextInspector.Enabled=InspectContext.IsChecked==true;
+        InspectContext.ToolTip=ContextInspector.DirectoryPath;
+    }
+    void ClearInspector_Click(object sender,RoutedEventArgs e)
+    {
+        try{ContextInspector.Clear();}catch(Exception error){LaboratoryDiagnostics.Log("Context Inspector cleanup failed: "+error.GetType().Name);}
+    }
     public void ApplyLanguage()
     {
         DevelopmentTitle.Text=AppText.Pick("Разработка","Development");

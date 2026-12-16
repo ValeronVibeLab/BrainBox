@@ -41,6 +41,7 @@ var tests = new (string Name, Action Body)[]
         Equal("```text\nкод 😀\n```",ResponseTextNormalizer.ForDisplay("```text\nкод 😀\n```",emojiOnly));
     }),
     ("Laboratory history round-trip", LaboratoryHistoryRoundTrip),
+    ("Laboratory diagnostic events retain metrics and redact secrets", LaboratoryDiagnosticHistory),
     ("Laboratory damaged tail", LaboratoryDamagedTail),
     ("Laboratory interrupted recovery", LaboratoryInterruptedRecovery),
     ("Laboratory project isolation", LaboratoryProjectIsolation),
@@ -172,6 +173,20 @@ static void LaboratoryHistoryRoundTrip()
     });
 }
 
+static void LaboratoryDiagnosticHistory()
+{
+    WithLaboratory((root,history)=>
+    {
+        var workspace=new LaboratoryWorkspace(root,history);var secret="sk-proj-abcdefghijklmnopqrstuvwxyz012345";var jsonSecret="diagnostic-secret-not-a-provider-pattern";var requestId=Guid.NewGuid();var turnId=Guid.NewGuid();
+        workspace.RecordOperation(new LaboratoryOperation{RequestId=requestId,TurnId=turnId,AgentStep=3,DiagnosticStage="model_response",Actor="BrainBox",ModelName="Qwen",Tool="llama-server",Status="Received",PromptTokens=1234,CompletionTokens=56,MaxTokens=512,ToolCallCount=1,FinishReason="tool_calls",DurationMilliseconds=987,MetricAvailability="exact server-reported usage",Parameters="{\"OPENAI_API_KEY\":\""+secret+"\",\"token\":\""+jsonSecret+"\"}",Result="Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789"});
+        workspace.RecordOperation(new LaboratoryOperation{RequestId=requestId,TurnId=turnId,AgentStep=3,CorrelationId=Guid.NewGuid(),DiagnosticStage="tool_execution_result",Actor="BrainBox",ModelName="Qwen",Tool="write_file",Status="Failed",FailurePhase="write_file",ErrorKind="IOException",DurationMilliseconds=14,Result="ERROR: IOException (0x80070005): access denied",ResultSentToModel="ERROR: access denied",ResultTruncatedBeforeModel=false,DiagnosticDetail="OPENAI_API_KEY="+secret,IsError=true});
+        var restored=new LaboratoryWorkspace(root,history);var model=restored.Operations[0];var tool=restored.Operations[1];
+        True(model.PromptTokens==1234&&model.CompletionTokens==56&&model.MaxTokens==512&&model.ToolCallCount==1&&model.FinishReason=="tool_calls"&&model.DurationMilliseconds==987,"model usage metrics were not persisted");
+        True(model.RequestId==tool.RequestId&&model.TurnId==tool.TurnId&&tool.FailurePhase=="write_file"&&tool.ResultSentToModel=="ERROR: access denied","agent execution trace did not round-trip");
+        var persisted=File.ReadAllText(new LaboratoryHistoryStore(workspace.ProjectName,root,history).OperationsPath);True(!persisted.Contains(secret,StringComparison.Ordinal),"API secret was written to JSONL");True(!persisted.Contains(jsonSecret,StringComparison.Ordinal),"JSON token field was not redacted");True(persisted.Contains("[REDACTED]",StringComparison.Ordinal),"secret redaction marker missing");
+    });
+}
+
 static void LaboratoryDamagedTail()
 {
     WithLaboratory((root,history)=>
@@ -219,7 +234,7 @@ static void LaboratoryLatestRequestGrouping()
 static void LaboratoryProcessStdout()=>WithProcessRunner((runner,root)=>
 {
     var result=Run(runner,"""{"executable":"python","arguments":["-c","print('Привет из процесса')"],"timeout_seconds":10}""");
-    True(!result.IsError,"successful process marked as error");True(result.Text.Contains("EXIT_CODE: 0"),"exit code missing");True(result.Text.Contains("Привет из процесса"),"stdout missing");Equal("Succeeded",result.Status!);
+    True(!result.IsError,"successful process marked as error");True(result.Text.Contains("EXIT_CODE: 0"),"exit code missing");True(result.Text.Contains("Привет из процесса"),"stdout missing");Equal("Succeeded",result.Status!);True(result.ExecutionDurationMilliseconds>=0,"process duration was not measured");Equal("ApprovedByUser",result.PermissionDecision!);
 });
 
 static void LaboratoryProcessSyntaxError()=>WithProcessRunner((runner,root)=>
@@ -248,7 +263,7 @@ static void LaboratoryProcessCancellation()=>WithProcessRunner((runner,root)=>
 
 static void LaboratoryProcessDenied()=>WithProcessRunner((runner,root)=>
 {
-    using var document=System.Text.Json.JsonDocument.Parse("""{"executable":"python","arguments":["-c","print('must not run')"]}""");var result=runner.RunAsync(document.RootElement,(_,_)=>Task.FromResult(false),CancellationToken.None).GetAwaiter().GetResult();Equal("Denied",result.Status!);True(result.IsError,"denial was accepted");
+    using var document=System.Text.Json.JsonDocument.Parse("""{"executable":"python","arguments":["-c","print('must not run')"]}""");var result=runner.RunAsync(document.RootElement,(_,_)=>Task.FromResult(false),CancellationToken.None).GetAwaiter().GetResult();Equal("Denied",result.Status!);True(result.IsError,"denial was accepted");Equal("DeniedByUser",result.PermissionDecision!);
 });
 
 static void LaboratoryFullAccessBypassesApproval()=>WithProcessRunner((runner,root)=>
@@ -283,6 +298,7 @@ static void LaboratoryExpandedFiles()
         var workspace=new LaboratoryWorkspace(root,history);
         System.Text.Json.JsonElement Args(string json)=>System.Text.Json.JsonDocument.Parse(json).RootElement.Clone();
         True(!workspace.Execute("write_file",Args("{\"path\":\"a.txt\",\"content\":\"alpha\\nbeta\"}")).IsError,"write failed");
+        var overwrite=workspace.Execute("write_file",Args("{\"path\":\"a.txt\",\"content\":\"replacement\"}"));True(overwrite.IsError&&overwrite.Outcome==LaboratoryToolOutcome.AlreadyExists&&overwrite.ErrorKind=="target_exists"&&overwrite.FailurePhase=="precondition"&&overwrite.Text.Contains("use replace_text or replace_file",StringComparison.Ordinal),"write_file existing-target failure lacked a concrete cause and recovery guidance");Equal("alpha\nbeta",File.ReadAllText(Path.Combine(root,"a.txt")));
         var nested=Path.Combine(root,"nested");Directory.CreateDirectory(nested);File.WriteAllText(Path.Combine(nested,"child.txt"),"nested");
         foreach(var service in new[]{".git",".venv","node_modules","bin","obj","__pycache__"}){var servicePath=Path.Combine(root,service);Directory.CreateDirectory(servicePath);File.WriteAllText(Path.Combine(servicePath,"marker.txt"),"service");}
         Directory.CreateDirectory(Path.Combine(root,".github","workflows"));File.WriteAllText(Path.Combine(root,".github","workflows","ci.yml"),"workflow");
@@ -343,7 +359,7 @@ static void LaboratoryRealAgentIntegration()
     var model=Environment.GetEnvironmentVariable("BRAINBOX_TEST_MODEL");True(!string.IsNullOrWhiteSpace(model)&&File.Exists(model),"BRAINBOX_TEST_MODEL must identify an existing GGUF");
     var engineState=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","llama-process.json");
     True(!File.Exists(engineState)&&System.Diagnostics.Process.GetProcessesByName("llama-server").Length==0,"another BrainBox/llama-server session is active; refusing to replace its engine state or load a second model");
-    var engine=new HybridModelEngine();var tempBase=Path.Combine(Path.GetTempPath(),"BrainBox-RealAgent-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(tempBase);
+    var engine=new HybridModelEngine();var requestedRoot=Environment.GetEnvironmentVariable("BRAINBOX_REAL_AGENT_ROOT");var tempBase=string.IsNullOrWhiteSpace(requestedRoot)?Path.Combine(Path.GetTempPath(),"BrainBox-RealAgent-"+Guid.NewGuid().ToString("N")):Path.GetFullPath(requestedRoot);True(!Directory.Exists(tempBase),"BRAINBOX_REAL_AGENT_ROOT must be a new, empty path");Directory.CreateDirectory(tempBase);var keepArtifacts=Environment.GetEnvironmentVariable("BRAINBOX_KEEP_REAL_AGENT_ARTIFACTS")=="1";
     try
     {
         var profile=new ModelProfile{AutomaticContext=false,ContextSize=16384,MaxTokens=3072,Temperature=0,Seed=42,BatchSize=512,MicroBatchSize=128};
@@ -353,9 +369,11 @@ static void LaboratoryRealAgentIntegration()
             var root=Path.Combine(tempBase,name);var history=Path.Combine(tempBase,"history",name);
             var workspace=new LaboratoryWorkspace(root,history);var agent=new LaboratoryAgent(engine,workspace){Enabled=true,CurrentModelName="Local integration model"};agent.ExecutionApprovalAsync=(_,_)=>Task.FromResult(false);return(agent,workspace,root);
         }
+        if(Environment.GetEnvironmentVariable("BRAINBOX_SNAKE_ONLY")!="1")
+        {
         var text=Create("TextOnly");
         var answer=text.Agent.RunAsync([new ChatMessage("user","Сколько будет 2+2? Ответь кратко, инструменты не нужны.")],CancellationToken.None).GetAwaiter().GetResult();
-        True(text.Workspace.Operations.Count==0&&answer.Contains("4"),"plain text request did not complete without tools");
+        True(!text.Workspace.Operations.Any(operation=>operation.DiagnosticStage=="tool_call_received")&&answer.Contains("4"),"plain text request did not complete without tool execution");
 
         var fix=Create("FixFile");var calc=Path.Combine(fix.Root,"calc.py");File.WriteAllText(calc,"def divide(a, b):\n    return a * b\n");
         var fixedAnswer=fix.Agent.RunAsync([new ChatMessage("user","Исправь ошибку в calc.py: divide должна делить a на b. Проверь результат повторным чтением и кратко сообщи итог.")],CancellationToken.None).GetAwaiter().GetResult();
@@ -374,11 +392,13 @@ static void LaboratoryRealAgentIntegration()
 
         var denied=Create("Denied");var sentinel=Path.Combine(denied.Root,"sentinel.txt");
         var deniedAnswer=denied.Agent.RunAsync([new ChatMessage("user","Используй именно run_process: executable python, arguments [\"-c\", \"from pathlib import Path; Path('sentinel.txt').write_text('started')\"], working_directory '.' . Запусти команду и сообщи результат.")],CancellationToken.None).GetAwaiter().GetResult();
-        True(denied.Workspace.Operations.Count(x=>x.Status=="Denied")==1&&!File.Exists(sentinel),"denied execution was retried or bypassed");
+        True(denied.Workspace.Operations.Count(x=>x.Outcome==LaboratoryToolOutcome.Denied.ToString()&&x.PermissionStatus=="DeniedByUser")==1&&!File.Exists(sentinel),"denied execution was retried or bypassed");
         True(deniedAnswer.Contains("отклонил"),"denied execution was not reported to the user");
 
+        }
         var snake=Create("SnakeGame");snake.Agent.ExecutionApprovalAsync=(_,_)=>Task.FromResult(true);
-        var snakeAnswer=snake.Agent.RunAsync([new ChatMessage("user","Создай в проекте snake_game завершённую игру «Змейка» на Python с Pygame. Она должна иметь окно 640x480, управление стрелками, рост при сборе еды, столкновения со стенами и собой и понятный перезапуск после проигрыша. Обеспечь проект собственным локальным виртуальным окружением и установи в него Pygame. Реализуй режим --self-test: он должен инициализировать Pygame и дисплей в headless-режиме, штатно закрыть их, напечатать SMOKE_TEST_OK и завершиться с кодом 0, не входя в игровой цикл. Выполни такой smoke test и сообщи точный результат. Сам выбери нужные инструменты и порядок действий; не изменяй файлы вне рабочей области.")],CancellationToken.None).GetAwaiter().GetResult();
+        using var snakeTimeout=new CancellationTokenSource(TimeSpan.FromMinutes(15));
+        var snakeAnswer=snake.Agent.RunAsync([new ChatMessage("user","Создай в проекте snake_game завершённую игру «Змейка» на Python с Pygame. Она должна иметь окно 640x480, управление стрелками, рост при сборе еды, столкновения со стенами и собой и понятный перезапуск после проигрыша. Обеспечь проект собственным локальным виртуальным окружением и установи в него Pygame. Реализуй режим --self-test: он должен инициализировать Pygame и дисплей в headless-режиме, штатно закрыть их, напечатать SMOKE_TEST_OK и завершиться с кодом 0, не входя в игровой цикл. Выполни такой smoke test и сообщи точный результат. Сам выбери нужные инструменты и порядок действий; не изменяй файлы вне рабочей области.")],snakeTimeout.Token).GetAwaiter().GetResult();
         var snakeProject=Path.Combine(snake.Root,"snake_game");var snakeEnvironment=Path.Combine(snakeProject,".venv");var snakePython=Path.Combine(snakeEnvironment,"Scripts","python.exe");var snakeSource=Path.Combine(snakeProject,"snake_game.py");
         True(File.Exists(snakePython)&&File.Exists(snakeSource),"Qwen did not create the Snake project and local environment: "+snakeAnswer);
         var environmentOperations=snake.Workspace.Operations.Where(x=>x.Tool=="python_environment").ToArray();var stablePaths=new List<string>();var installedPygame=false;var agentSmokePassed=false;
@@ -397,13 +417,14 @@ static void LaboratoryRealAgentIntegration()
         var importCheck=SnakeRun(System.Text.Json.JsonSerializer.Serialize(new{action="run",project_path="snake_game",arguments=new[]{"-c","import pygame; print('PYGAME_VERSION='+pygame.version.ver)"}}));True(!importCheck.IsError&&importCheck.ExitCode==0&&importCheck.Text.Contains("PYGAME_VERSION="),"Pygame import was not independently confirmed: "+importCheck.Text);
         var smokeCheck=SnakeRun(System.Text.Json.JsonSerializer.Serialize(new{action="run",project_path="snake_game",arguments=new[]{"snake_game.py","--self-test"}}));True(!smokeCheck.IsError&&smokeCheck.ExitCode==0&&smokeCheck.Text.Contains("SMOKE_TEST_OK"),"created Snake program did not pass its smoke test: "+smokeCheck.Text);
 
+        if(Environment.GetEnvironmentVariable("BRAINBOX_SNAKE_ONLY")=="1")return;
         var cancelled=Create("Cancel");using var cancellation=new CancellationTokenSource();
         var cancellationTask=cancelled.Agent.RunAsync([new ChatMessage("user","Подробно объясни, как работает цикл разработки и почему для больших проектов нужны планирование, тесты, ревью, контроль версий и документация. Дай длинный ответ с примерами.")],cancellation.Token);
         Thread.Sleep(1200);cancellation.Cancel();
         try{cancellationTask.GetAwaiter().GetResult();throw new InvalidOperationException("agent cancellation was ignored");}
-        catch(OperationCanceledException){True(cancelled.Workspace.Operations.Count==0,"cancelled generation executed a tool");}
+        catch(OperationCanceledException){True(!cancelled.Workspace.Operations.Any(operation=>operation.DiagnosticStage=="tool_call_received"),"cancelled generation executed a tool");}
     }
-    finally{try{engine.StopAsync().GetAwaiter().GetResult();}finally{try{Directory.Delete(tempBase,true);}catch{}}}
+    finally{try{engine.StopAsync().GetAwaiter().GetResult();}finally{if(keepArtifacts)Console.WriteLine($"REAL_AGENT_ARTIFACTS_PRESERVED={tempBase}");else try{Directory.Delete(tempBase,true);}catch{}}}
 }
 
 static void LaboratoryShellBackground()
@@ -442,7 +463,7 @@ static void LaboratoryWorkspaceRestrictionCombinations()
         using var insideArgs=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{path=inside,content="inside"}));
         using var outsideArgs=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{path=outside,content="outside"}));
         workspace.RestrictToWorkspace=true;var allowed=workspace.Execute("write_file",insideArgs.RootElement);True(!allowed.IsError&&File.ReadAllText(inside)=="inside","absolute path inside workspace was rejected");
-        True(workspace.Execute("write_file",outsideArgs.RootElement).IsError,"restricted absolute path outside workspace allowed");
+        var deniedWrite=workspace.Execute("write_file",outsideArgs.RootElement);True(deniedWrite.IsError&&deniedWrite.Outcome==LaboratoryToolOutcome.Blocked&&deniedWrite.FailurePhase=="write_file"&&deniedWrite.ExceptionType==typeof(InvalidOperationException).FullName&&!string.IsNullOrWhiteSpace(deniedWrite.DiagnosticDetail),"restricted write_file error lacked a concrete diagnostic cause");
         workspace.RestrictToWorkspace=false;var unrestricted=workspace.Execute("write_file",outsideArgs.RootElement);True(!unrestricted.IsError&&File.ReadAllText(outside)=="outside","unrestricted absolute path blocked");
     });
 }
@@ -586,9 +607,25 @@ static void LaboratoryPythonEnvironmentPathStability()
         var discover=Execute("""{"action":"discover"}""");True(!discover.IsError&&discover.ExitCode==0,"python discovery failed: "+discover.Text);
         const string projectName="snake_game";var project=Path.Combine(root,projectName);var created=workspace.Execute("create_directory",System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{path=projectName})).RootElement);True(!created.IsError&&Directory.Exists(project),"project directory create failed");
         var expectedEnvironment=Path.GetFullPath(Path.Combine(project,".venv"));
+        using(var cwdArgs=System.Text.Json.JsonDocument.Parse("""{"executable":"python","arguments":["-c","import os; print(os.getcwd())"],"working_directory":"snake_game"}"""))
+        {
+            // After python_environment selects the nested project, public process paths still use workspace root.
+            var before=runner.RunAsync(cwdArgs.RootElement,approve,CancellationToken.None,false,true,workspace.ExecutionContext()).GetAwaiter().GetResult();
+            True(!before.IsError&&before.WorkingDirectory==project,"initial workspace-relative cwd failed");
+        }
         LaboratoryToolResult SameProject(string action,Dictionary<string,object?> extra)
         {var values=new Dictionary<string,object?>(extra){{"action",action},{"project_path",projectName}};return Execute(System.Text.Json.JsonSerializer.Serialize(values));}
         var create=SameProject("create",new Dictionary<string,object?>{{"python_version","3.12"}});True(!create.IsError&&create.Outcome==LaboratoryToolOutcome.SuccessChanged&&create.ResolvedPath==expectedEnvironment,"venv create resolved an unstable path: "+create.Text);
+        using(var cwdArgs=System.Text.Json.JsonDocument.Parse("""{"executable":"python","arguments":["-c","import os; print(os.getcwd())"],"working_directory":"snake_game"}"""))
+        {
+            var processRun=runner.RunAsync(cwdArgs.RootElement,approve,CancellationToken.None,false,true,workspace.ExecutionContext()).GetAwaiter().GetResult();
+            True(!processRun.IsError&&processRun.WorkingDirectory==project,"run_process rebased cwd on the previous Python project: "+processRun.Text);
+        }
+        using(var missing=System.Text.Json.JsonDocument.Parse("""{"executable":"python","working_directory":"snake_game/missing"}"""))
+        {
+            var failure=runner.RunAsync(missing.RootElement,approve,CancellationToken.None,false,true,workspace.ExecutionContext()).GetAwaiter().GetResult();
+            True(failure.IsError&&failure.Text.Contains("argument=snake_game/missing")&&failure.Text.Contains("base="+root)&&failure.Text.Contains("resolved=")&&failure.Text.Contains("Use an existing"),"cwd failure lacked actionable diagnostics");
+        }
         var install=SameProject("install",new Dictionary<string,object?>{{"packages",new[]{"colorama"}}});True(!install.IsError&&install.ResolvedPath==expectedEnvironment,"dependency install resolved an unstable path: "+install.Text);
         var check=SameProject("check",new Dictionary<string,object?>());True(!check.IsError&&check.ResolvedPath==expectedEnvironment&&check.Text.Contains(expectedEnvironment),"re-discovered interpreter path changed: "+check.Text);
         var runArea=Path.Combine(project,"run-area");Directory.CreateDirectory(runArea);

@@ -630,7 +630,7 @@ public sealed class LaboratoryAgent
             token.ThrowIfCancellationRequested();
             if(reflective&&reflection.Pending)
             {
-                var analysisMessages=new List<object>{new{role="system",content=ReflectivePlan.AnalysisInstruction},new{role="user",content=ReflectivePlan.Encode(new{task=activeBase.Skip(1),previous_plan=reflection.Plan,cycle=reflection.Cycle,cycle_history=reflection.CycleHistory,completion_candidate=reflection.Candidate})}};
+                var analysisMessages=new List<object>{new{role="system",content=ReflectivePlan.AnalysisInstruction},new{role="user",content=ReflectivePlan.Encode(new{task=activeBase.Skip(1),previous_plan=reflection.Plan,cycle=reflection.Cycle,cycle_history=reflection.CycleHistory,completion_candidate=reflection.Candidate,evidence_index=reflection.Evidence()})}};
                 var analysisClock=Stopwatch.StartNew();
                 StatusChanged?.Invoke(this,"Анализ результата и обновление плана");
                 active!.Record("reflection-start",new{reflection.Version,analysisMessages});
@@ -644,21 +644,28 @@ public sealed class LaboratoryAgent
                     LastUsage=LastUsage.Add(analysis.PromptTokens,analysis.CompletionTokens,analysisClock.Elapsed.TotalSeconds);
                     if(analysis.ToolCalls.Count!=0||string.IsNullOrWhiteSpace(analysis.Content)||analysis.FinishReason=="length")throw new FormatException("Incomplete reflective plan.");
                     var previous=reflection.Plan;
-                    complete=reflection.Candidate!=null&&analysis.Content.TrimStart().StartsWith("COMPLETE",StringComparison.OrdinalIgnoreCase);
-                    active.Record("reflection-cycle",new{reflection.Cycle,history=reflection.CycleHistory,candidate=reflection.Candidate});
                     reflection.Accept(analysis.Content);
-                    active.Record("plan-version",new{reflection.Version,previous,plan=reflection.Plan,analysis.PromptTokens,analysis.CompletionTokens,elapsedMs=analysisClock.ElapsedMilliseconds});
-                    if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"plan-{reflection.Version:D5}.json"),new{phase="analysis-completed",previous,plan=reflection.Plan,reflection.Version,plan_chars=reflection.Plan.Length,work_operations=reflection.WorkOperations,analysis_count=reflection.Version,analysis.PromptTokens,analysis.CompletionTokens,elapsedMs=analysisClock.ElapsedMilliseconds});
+                    complete=reflection.Complete||reflection.Blocked;
+                    active.Record("reflection-cycle",new{reflection.Cycle,history=reflection.CycleHistory,candidate=reflection.Candidate});
+                    active.Record("plan-version",new{reflection.Version,previous,plan=reflection.Plan,changes=ReflectivePlan.Changes(previous,reflection.Plan),criteria_complete=reflection.Complete,criteria_blocked=reflection.Blocked,analysis.PromptTokens,analysis.CompletionTokens,elapsedMs=analysisClock.ElapsedMilliseconds});
+                    if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"plan-{reflection.Version:D5}.json"),new{phase="analysis-completed",reason=reflection.Complete?"all criteria verified":reflection.Blocked?"remaining criteria blocked":"continue working",previous,plan=reflection.Plan,changes=ReflectivePlan.Changes(previous,reflection.Plan),reflection.Version,plan_chars=reflection.Plan.Length,work_operations=reflection.WorkOperations,analysis_count=reflection.Version,analysis.PromptTokens,analysis.CompletionTokens,elapsedMs=analysisClock.ElapsedMilliseconds});
                 }
                 catch(Exception error){active.Record("reflection-failed",new{error=error.GetType().Name,reflection.Plan});throw;}
                 messages.Clear();messages.AddRange(activeBase);
                 messages.Add(new{role="user",content="Рабочий план:\n"+reflection.Plan});
                 reflection.CycleHistory.Clear();reflection.Iterations=0;reflection.Cycle++;reflection.Pending=false;
-                if(complete&&reflection.Candidate is { } finished)
+                if(complete)
                 {
-                    var verdict=taskGuard.EvaluateText(finished);
-                    if(verdict==LaboratoryCompletionDecision.Accept)return finished;
-                    reflection.Candidate=null;
+                    var finalMessages=new List<object>(messages){new{role="user",content="Сформируй итоговый ответ пользователю по плану. " +(reflection.Blocked?"Явно укажи заблокированные критерии и ограничения.":"Сообщи подтверждённые результаты.")}};
+                    int finalBudget=await server.GetFullHistoryBudgetAsync(finalMessages,Array.Empty<object>(),token);
+                    if(finalBudget<256)throw new LaboratoryGenerationLimitException("Недостаточно контекста для итогового ответа.");
+                    var finalClock=Stopwatch.StartNew();
+                    var finalSnapshot=inspect?new ContextSnapshot(inspectionSession,requestId,Guid.NewGuid(),step,new{messages=finalMessages},new{phase="final",reason=reflection.Blocked?"blocked":"verified"}):null;
+                    active.Record("reflection-finished",new{reflection.Version,reflection.Complete,reflection.Blocked});
+                    var answer=await server.ToolChatAsync(finalMessages,Array.Empty<object>(),false,token,finalBudget,finalSnapshot);
+                    LastUsage=LastUsage.Add(answer.PromptTokens,answer.CompletionTokens,finalClock.Elapsed.TotalSeconds);
+                    active.Record("final-response",new{answer.Content,answer.PromptTokens,answer.CompletionTokens,elapsedMs=finalClock.ElapsedMilliseconds});
+                    return answer.Content;
                 }
                 reflection.Candidate=null;
 
@@ -916,6 +923,12 @@ public sealed class LaboratoryAgent
                     Trace("agent_decision",step,turnId,"laboratory_agent","StoppedAfterPermissionDenied",target:call.Name,result:"Denied result was not sent as a tool message; task cycle stopped.",correlationId:correlationId,callIndex:thisCallIndex,callId:call.Id,permissionStatus:result.PermissionDecision??"Denied");
                     StatusChanged?.Invoke(this,AppText.StatusIdle);
                     return taskGuard.FormatFactualResult(LaboratoryCompletionDecision.ExecutionDenied,string.Empty);
+                }
+                if(reflective&&call.Name!="history_search"&&contextResult!=null)
+                {
+                    int operationId=reflection.RecordOperation(!result.IsError&&result.Outcome!=LaboratoryToolOutcome.Denied);
+                    contextResult=$"[operation_{operationId}]\n"+contextResult;
+                    active!.Record("operation-evidence",new{operationId,call.Name,success=!result.IsError,result.Outcome});
                 }
                 completedToolResults.Add(new {role="tool",tool_call_id=call.Id,content=contextResult});
                 completedSummary.Add($"{call.Name}: {contextResult}");

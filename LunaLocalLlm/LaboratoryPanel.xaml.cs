@@ -28,7 +28,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     void Revisions_Click(object sender,RoutedEventArgs e)=>new AdaptiveMemoryRevisionsWindow{Owner=Window.GetWindow(this)}.Show();
     public LaboratoryPanel(){InitializeComponent();ApplyLanguage();}
     void ContextMode_Changed(object sender,SelectionChangedEventArgs e)
-    { if(agent!=null)agent.ContextMode=ContextModeBox.SelectedIndex==2?AgentContextMode.AdaptiveMemory:ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted; }
+    { if(agent!=null)agent.ContextMode=ContextModeBox.SelectedIndex==3?AgentContextMode.ActiveMemory:ContextModeBox.SelectedIndex==2?AgentContextMode.AdaptiveMemory:ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted; }
     void InspectorChanged(object sender,RoutedEventArgs e)
     {
         ContextInspector.Enabled=InspectContext.IsChecked==true;

@@ -66,6 +66,37 @@ try
     if(manualHandler.Reviews!=1)throw new Exception("Manual review missing");
     Console.WriteLine("PASS: Manual review at group boundary.");
 
+    var activeStore=new ActiveMemorySession(Path.Combine(root,"active-store"),Guid.NewGuid());
+    activeStore.Record("message",new{role="user",content="Подтверждённый факт"});
+    activeStore.Record("tool-result",new{error="Ошибка проверки"});
+    string Execute(string name,object args)
+    {
+        using var json=JsonDocument.Parse(JsonSerializer.Serialize(args));
+        return activeStore.Execute(name,json.RootElement);
+    }
+    string first=Execute("memory_write",new{text="Первый факт"});
+    string second=Execute("memory_write",new{text="Второй факт"});
+    using var firstDoc=JsonDocument.Parse(first);
+    using var secondDoc=JsonDocument.Parse(second);
+    string firstId=firstDoc.RootElement.GetProperty("id").GetString()!;
+    string secondId=secondDoc.RootElement.GetProperty("id").GetString()!;
+    Execute("memory_write",new{id=firstId,text="Исправленный факт"});
+    if(!Execute("memory_read",new{id=secondId}).Contains("text")||!activeStore.Notebook().Contains("Второй факт")||!activeStore.Notebook().Contains("Исправленный факт"))throw new Exception("Independent edit failed");
+    if(!Execute("memory_write",new{id="missing",text="bad"}).StartsWith("ERROR"))throw new Exception("Unknown id accepted");
+    using var found=JsonDocument.Parse(Execute("history_search",new{query="Подтверждённый",neighbors=1,limit=1}));
+    if(found.RootElement.GetProperty("matches").GetArrayLength()!=1)throw new Exception("Unicode search failed");
+    if(!File.ReadAllText(Path.Combine(activeStore.DirectoryPath,"history.jsonl")).Contains("Ошибка проверки"))throw new Exception("History lost");
+    using var activeHandler=new AdaptiveScript(false);
+    using var activeHttp=new HttpClient(activeHandler){BaseAddress=new Uri("http://localhost")};
+    var activeEngine=new HybridModelEngine();activeEngine.UseDiagnosticClient(activeHttp);
+    var activeAgent=new LaboratoryAgent(activeEngine,new LaboratoryWorkspace(Path.Combine(root,"active-workspace"),Path.Combine(root,"active-operations")))
+    {ContextMode=AgentContextMode.ActiveMemory,ActiveArchiveRoot=Path.Combine(root,"active-runs")};
+    await activeAgent.RunAsync([new ChatMessage("user","Original task")],CancellationToken.None);
+    if(activeHandler.Reviews!=0||activeHandler.AllAgentRequests.Count<4)throw new Exception("Unexpected automatic review");
+    var third=activeHandler.AllAgentRequests[2];
+    if(third.Contains("call1")||!third.Contains("call2")||!third.Contains("Original task"))throw new Exception("Active context boundary invalid");
+    Console.WriteLine("PASS: Active Memory minimal context, history search and independent notebook edits.");
+
 }
 finally{ContextInspector.Enabled=false;ContextInspector.TestDirectory=null;}
 

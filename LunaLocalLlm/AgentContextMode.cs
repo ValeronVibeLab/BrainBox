@@ -1,3 +1,3 @@
 namespace LunaLocalLlm;
 
-public enum AgentContextMode { Compacted, FullHistory, AdaptiveMemory }
+public enum AgentContextMode { Compacted, FullHistory, AdaptiveMemory, ActiveMemory }

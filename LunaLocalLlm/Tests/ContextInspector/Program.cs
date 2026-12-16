@@ -81,9 +81,14 @@ try
     using var secondDoc=JsonDocument.Parse(second);
     string firstId=firstDoc.RootElement.GetProperty("id").GetString()!;
     string secondId=secondDoc.RootElement.GetProperty("id").GetString()!;
+    if(firstDoc.RootElement.GetProperty("status").GetString()!="created"||secondDoc.RootElement.GetProperty("status").GetString()!="created")throw new Exception("Automatic creation confirmation failed");
     Execute("memory_write",new{id=firstId,text="Исправленный факт"});
     if(!Execute("memory_read",new{id=secondId}).Contains("text")||!activeStore.Notebook().Contains("Второй факт")||!activeStore.Notebook().Contains("Исправленный факт"))throw new Exception("Independent edit failed");
-    if(!Execute("memory_write",new{id="missing",text="bad"}).StartsWith("ERROR"))throw new Exception("Unknown id accepted");
+    using var created=JsonDocument.Parse(Execute("memory_write",new{id="project_analysis",text="Анализ проекта"}));
+    if(created.RootElement.GetProperty("status").GetString()!="created"||created.RootElement.GetProperty("id").GetString()!="project_analysis")throw new Exception("Named creation failed");
+    using var updated=JsonDocument.Parse(Execute("memory_write",new{id="project_analysis",text="Обновлённый анализ"}));
+    if(updated.RootElement.GetProperty("status").GetString()!="updated"||updated.RootElement.GetProperty("id").GetString()!="project_analysis"||!activeStore.Notebook().Contains("Обновлённый анализ"))throw new Exception("Named update failed");
+    if(!activeStore.Notebook().Contains("Второй факт")||firstId.Length!=32||secondId.Length!=32)throw new Exception("Automatic ids or unrelated records lost");
     using var found=JsonDocument.Parse(Execute("history_search",new{query="Подтверждённый",neighbors=1,limit=1}));
     if(found.RootElement.GetArrayLength()!=1)throw new Exception("Unicode search failed");
     var operation=found.RootElement[0];
@@ -114,6 +119,7 @@ try
         await reviewAgent.RunAsync([new ChatMessage("user","Original task")],CancellationToken.None);
         var expected=enabled?new[]{false,false,false,false,false,false,true,true,false}:new[]{false,false,false,false,false,false,false,false,false};
         if(!reviewHandler.Instructions.Take(9).SequenceEqual(expected))throw new Exception("Periodic instruction boundary invalid: "+string.Join(",",reviewHandler.Instructions));
+        if(!reviewHandler.NotebookSeen||!reviewHandler.WriteConfirmed)throw new Exception("Created memory missing from next request");
     }
     var tracker=new ActiveReviewTracker(new(true,5));
     for(int i=0;i<5;i++)tracker.WorkCompleted();
@@ -206,6 +212,8 @@ sealed class AdaptiveScript(bool failFirst):HttpMessageHandler
 sealed class ReviewScript:HttpMessageHandler
 {
     public List<bool> Instructions {get;}=[];
+    public bool NotebookSeen {get;private set;}
+    public bool WriteConfirmed {get;private set;}
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
     {
         string path=request.RequestUri!.AbsolutePath;
@@ -215,12 +223,20 @@ sealed class ReviewScript:HttpMessageHandler
         bool instruction=doc.RootElement.GetProperty("messages").EnumerateArray().Any(m=>m.TryGetProperty("content",out var c)&&c.ValueKind==JsonValueKind.String&&(c.GetString()??"").Contains("Перед продолжением основной задачи проанализируй"));
         Instructions.Add(instruction);
         int n=Instructions.Count;
+        if(n==9)
+        {
+            var messages=doc.RootElement.GetProperty("messages").EnumerateArray().ToArray();
+            NotebookSeen=messages.Any(m=>m.TryGetProperty("content",out var c)&&c.ValueKind==JsonValueKind.String&&(c.GetString()??"").Contains("project_analysis")&&(c.GetString()??"").Contains("fact"));
+            var tool=messages.Last(m=>m.GetProperty("role").GetString()=="tool");
+            using var confirmation=JsonDocument.Parse(tool.GetProperty("content").GetString()!);
+            WriteConfirmed=confirmation.RootElement.GetProperty("status").GetString()=="created"&&confirmation.RootElement.GetProperty("id").GetString()=="project_analysis";
+        }
         object message;
         if(n>=10)message=new{role="assistant",content="Done"};
         else
         {
             string name=n==2?"memory_read":n==8?"memory_write":"list_files";
-            string arguments=n==8?"{\"text\":\"fact\"}":"{}";
+            string arguments=n==8?"{\"id\":\"project_analysis\",\"text\":\"fact\"}":"{}";
             message=new{role="assistant",content=(string?)null,tool_calls=new[]{new{id="review-call"+n,type="function",function=new{name,arguments}}}};
         }
         return Reply(JsonSerializer.Serialize(new{choices=new[]{new{message,finish_reason="stop"}},usage=new{prompt_tokens=100,completion_tokens=20}}));

@@ -45,15 +45,16 @@ public sealed class ActiveMemorySession
         {
             string? id=Value("id"),text=Value("text");
             if(string.IsNullOrWhiteSpace(text)||text.Length>32000)return "ERROR: text must contain 1–32000 characters";
-            if(id!=null&&!notebook.ContainsKey(id))return "ERROR: unknown memory id";
+            if(id!=null&&string.IsNullOrWhiteSpace(id))return "ERROR: memory id must not be empty";
             id??=Guid.NewGuid().ToString("N");
+            bool existed=notebook.ContainsKey(id);
             var updated=new Dictionary<string,string>(notebook,StringComparer.Ordinal){[id]=text};
             var state=JsonSerializer.Serialize(updated);
             File.WriteAllText(Path.Combine(directory,"notebook.json.tmp"),state,new UTF8Encoding(false));
             File.Move(Path.Combine(directory,"notebook.json.tmp"),Path.Combine(directory,"notebook.json"),true);
             notebook[id]=text;
             Record("notebook-write",new{id,text,notebook});
-            return JsonSerializer.Serialize(new{id,text});
+            return JsonSerializer.Serialize(new{status=existed?"updated":"created",id,text});
         }
         if(name=="history_search")
         {

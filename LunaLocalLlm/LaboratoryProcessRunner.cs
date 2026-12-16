@@ -22,10 +22,10 @@ public sealed class LaboratoryProcessRunner
     public LaboratoryProcessRunner(string rootPath)=>this.rootPath=Path.GetFullPath(rootPath);
     public void SetRootPath(string path)=>rootPath=Path.GetFullPath(path);
 
-    public async Task<LaboratoryToolResult> RunAsync(JsonElement arguments,Func<LaboratoryExecutionRequest,CancellationToken,Task<bool>>? approval,CancellationToken cancellationToken,bool fullAccess=false,bool restrictToRoot=true,LaboratoryExecutionContext? executionContext=null)
+    public async Task<LaboratoryToolResult> RunAsync(JsonElement arguments,Func<LaboratoryExecutionRequest,CancellationToken,Task<bool>>? approval,CancellationToken cancellationToken,bool fullAccess=false,bool restrictToRoot=true,LaboratoryExecutionContext? executionContext=null,string? projectPython=null)
     {
         string executable;IReadOnlyList<string> commandArguments;string workingDirectory;int timeoutSeconds;string resolvedExecutable;
-        try{executable=Required(arguments,"executable").Trim();commandArguments=ReadArguments(arguments);workingDirectory=ResolveWorkingDirectory(Optional(arguments,"working_directory")??".",restrictToRoot,executionContext);timeoutSeconds=Math.Clamp(OptionalInt(arguments,"timeout_seconds")??(restrictToRoot?20:600),1,restrictToRoot?60:86400);resolvedExecutable=ResolveExecutable(executable,restrictToRoot,workingDirectory);}
+        try{executable=Required(arguments,"executable").Trim();commandArguments=ReadArguments(arguments);workingDirectory=ResolveWorkingDirectory(Optional(arguments,"working_directory")??".",restrictToRoot,executionContext);timeoutSeconds=Math.Clamp(OptionalInt(arguments,"timeout_seconds")??(restrictToRoot?20:600),1,restrictToRoot?60:86400);resolvedExecutable=projectPython is not null?ResolveProjectPython(projectPython,executionContext,restrictToRoot):ResolveExecutable(executable,restrictToRoot,workingDirectory);}
         catch(DirectoryNotFoundException error){var input=Optional(arguments,"working_directory")??".";var basePath=executionContext?.WorkspaceRoot??rootPath;return new(LaboratoryPathResolver.DescribeDirectoryFailure(input,basePath,error),input,IsError:true,Status:"NotFound"){ExplicitOutcome=LaboratoryToolOutcome.NotFound,FailurePhase="working_directory",ErrorKind="directory_not_found",ExceptionType=error.GetType().FullName};}
         catch(InvalidOperationException error) when(error.Message.Contains("path outside",StringComparison.OrdinalIgnoreCase)||error.Message.Contains("symbolic",StringComparison.OrdinalIgnoreCase)||error.Message.Contains("junction",StringComparison.OrdinalIgnoreCase)){var input=Optional(arguments,"working_directory")??".";return new(LaboratoryPathResolver.DescribeDirectoryFailure(input,executionContext?.WorkspaceRoot??rootPath,error),input,IsError:true,Status:"Blocked"){ExplicitOutcome=LaboratoryToolOutcome.Blocked,FailurePhase="working_directory",ErrorKind="directory_blocked"};}
         catch(InvalidOperationException error){var invalid=error.Message.Contains("required",StringComparison.OrdinalIgnoreCase)||error.Message.Contains("must be",StringComparison.OrdinalIgnoreCase);return new($"ERROR: {error.Message}",Optional(arguments,"executable")??".",IsError:true,Status:invalid?"InvalidArguments":"Blocked"){ExplicitOutcome=invalid?LaboratoryToolOutcome.InvalidArguments:LaboratoryToolOutcome.Blocked};}
@@ -126,6 +126,16 @@ public sealed class LaboratoryProcessRunner
     {
         if(string.IsNullOrWhiteSpace(relative)||Path.IsPathRooted(relative))throw new InvalidOperationException("relative project path required");
         return LaboratoryPathResolver.Resolve(relative,rootPath,rootPath,true);
+    }
+    static string ResolveProjectPython(string path,LaboratoryExecutionContext? context,bool restrictToRoot)
+    {
+        if(context is null||!Path.IsPathFullyQualified(path))throw new InvalidOperationException("absolute project Python path required");
+        var full=LaboratoryPathResolver.Resolve(path,context.ProjectRoot,context.WorkspaceRoot,restrictToRoot);
+        var comparison=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
+        var expected=context.EnvironmentRoot is null?null:Path.GetFullPath(Path.Combine(context.EnvironmentRoot,"Scripts","python.exe"));
+        if(expected is null||!full.Equals(expected,comparison)||(restrictToRoot&&!LaboratoryPathResolver.IsWithin(full,context.ProjectRoot,comparison))||!File.Exists(full)||!Path.GetFileName(full).Equals("python.exe",comparison))
+            throw new InvalidOperationException("project Python must exist inside the project");
+        return full;
     }
     static IEnumerable<string> LivePathDirectories()
     {

@@ -202,7 +202,19 @@ public sealed class LaboratoryWorkspace
             catch(Exception error){return new LaboratoryToolResult($"ERROR: {error.Message}",OptionalString(arguments,"project_path")??".",IsError:true,Status:"Blocked"){ExplicitOutcome=LaboratoryToolOutcome.Blocked};}
         }
         using var request=JsonDocument.Parse(JsonSerializer.Serialize(new{executable=command.Executable,arguments=command.Arguments,working_directory=command.WorkingDirectory,timeout_seconds=command.TimeoutSeconds}));
-        var result=await runner.RunAsync(request.RootElement,approval,token,fullAccess,context.RestrictToWorkspace,context).ConfigureAwait(false);
+        var checkingExisting=name=="python_environment"&&OptionalString(arguments,"action")=="create"&&command.EnvironmentPath is not null&&File.Exists(Path.Combine(command.EnvironmentPath,"Scripts","python.exe"));
+        var result=await runner.RunAsync(request.RootElement,approval,token,fullAccess,context.RestrictToWorkspace,context,
+            name=="python_environment"&&Path.IsPathRooted(command.Executable)?command.Executable:null).ConfigureAwait(false);
+        if(checkingExisting&&!result.IsError&&result.ExitCode==0)
+        {
+            var actual=result.StandardOutput?.Trim();
+            var requested=OptionalString(arguments,"python_version");
+            if(string.IsNullOrWhiteSpace(actual)||!Version.TryParse(actual,out var actualVersion))
+                return result with{Text="ERROR: could not determine the existing environment's Python version. No files changed.",IsError=true,Status="Failed",ExplicitOutcome=LaboratoryToolOutcome.Failed,StateChanged=false,FailurePhase="version_check"};
+            var matches=string.IsNullOrWhiteSpace(requested)||PythonVersionMatches(actualVersion,requested);
+            var detail=$"ENVIRONMENT: {command.EnvironmentPath}\nREQUESTED_VERSION: {requested??"(any)"}\nACTUAL_VERSION: {actual}";
+            return result with{Text=matches?$"Project virtual environment already exists; no files changed.\n{detail}":$"ERROR: existing environment uses a different Python version. No files changed. Choose a different environment_path or explicitly remove the old environment yourself.\n{detail}",Target=command.EnvironmentPath!,ResolvedPath=command.EnvironmentPath,WorkingDirectory=command.WorkingDirectory,IsError=!matches,Status=matches?"AlreadyExists":"VersionMismatch",ExplicitOutcome=matches?LaboratoryToolOutcome.AlreadyExists:LaboratoryToolOutcome.Failed,StateChanged=false,ErrorKind=matches?null:"python_version_mismatch",FailurePhase=matches?null:"version_check"};
+        }
         var output=name=="tool_help"?FormatToolHelpResult(command.Executable,result):result.Text;
         var outcome=result.Outcome;bool? changed=result.StateChanged;
         if(!result.IsError&&result.ExitCode==0)
@@ -252,7 +264,7 @@ public sealed class LaboratoryWorkspace
         {
             case "discover":executable="uv";commandArgs=["python","list","--only-installed"];break;
             case "create":
-                if(File.Exists(python))return ("",[],cwd,timeout,environment,new LaboratoryToolResult("Project virtual environment already exists; no files changed.",environment,Status:"AlreadyExists") {ExplicitOutcome=LaboratoryToolOutcome.AlreadyExists,StateChanged=false});
+                if(File.Exists(python))return (python,["-c","import sys; print('.'.join(map(str, sys.version_info[:3])))"],cwd,timeout,environment,null);
                 executable="uv";commandArgs=string.IsNullOrWhiteSpace(version)?["venv",environment]:["venv","--python",version,environment];break;
             case "install":
                 if(!File.Exists(python))return ("",[],cwd,timeout,environment,new LaboratoryToolResult("ERROR: project environment is missing; call action=create first",environment,IsError:true,Status:"NotFound"));
@@ -260,13 +272,20 @@ public sealed class LaboratoryWorkspace
                 executable="uv";commandArgs=["pip","install","--python",python,..packages];break;
             case "check":
                 if(!File.Exists(python))return ("",[],cwd,timeout,environment,new LaboratoryToolResult("ERROR: project environment not found",environment,IsError:true,Status:"NotFound"));
-                executable=Path.GetRelativePath(context.WorkspaceRoot,python);commandArgs=["-c","import os,sys; print('EXECUTABLE='+sys.executable); print('VERSION='+sys.version); print('CWD='+os.getcwd())"];break;
+                executable=python;commandArgs=["-c","import os,sys; print('EXECUTABLE='+sys.executable); print('VERSION='+sys.version); print('CWD='+os.getcwd())"];break;
             case "run":
                 if(!File.Exists(python))return ("",[],cwd,timeout,environment,new LaboratoryToolResult("ERROR: project environment not found",environment,IsError:true,Status:"NotFound"));
-                executable=Path.GetRelativePath(context.WorkspaceRoot,python);commandArgs=ReadStringArray(args,"arguments");if(commandArgs.Length==0)return ("",[],cwd,timeout,environment,new LaboratoryToolResult("ERROR: arguments must contain a Python script or command",environment,IsError:true,Status:"InvalidArguments"));break;
+                executable=python;commandArgs=ReadStringArray(args,"arguments");if(commandArgs.Length==0)return ("",[],cwd,timeout,environment,new LaboratoryToolResult("ERROR: arguments must contain a Python script or command",environment,IsError:true,Status:"InvalidArguments"));break;
             default:return ("",[],cwd,timeout,environment,new LaboratoryToolResult("ERROR: action must be discover, create, install, check or run",action,IsError:true,Status:"InvalidArguments"));
         }
         return (executable,commandArgs,cwd,timeout,environment,null);
+    }
+    static bool PythonVersionMatches(Version actual,string requested)
+    {
+        var parts=requested.Trim().Split('.');
+        if(parts.Length is <1 or >3||parts.Any(p=>!int.TryParse(p,out _)))return false;
+        var values=new[]{actual.Major,actual.Minor,actual.Build};
+        return parts.Select((p,i)=>int.Parse(p)==values[i]).All(match=>match);
     }
     static string FormatToolHelpResult(string executable,LaboratoryToolResult result)
     {

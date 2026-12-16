@@ -76,6 +76,8 @@ var tests = new (string Name, Action Body)[]
 };
 
 if(Environment.GetEnvironmentVariable("BRAINBOX_INTEGRATION_TESTS")=="1")
+    tests=[..tests,("Python environment version mismatch preserves existing environments",LaboratoryPythonVersionMismatch)];
+if(Environment.GetEnvironmentVariable("BRAINBOX_INTEGRATION_TESTS")=="1")
     tests=[..tests,("Laboratory autonomous environment integration",LaboratoryAutonomousEnvironmentIntegration),("Python environment paths stay stable across sequential tool calls",LaboratoryPythonEnvironmentPathStability)];
 if(Environment.GetEnvironmentVariable("BRAINBOX_REAL_AGENT_TESTS")=="1")
     tests=[..tests,("Laboratory actual agent with local model",LaboratoryRealAgentIntegration)];
@@ -595,6 +597,38 @@ static void LaboratoryToolHelpAndPythonEnvironment()
         var secondInstall=Execute("python_environment",System.Text.Json.JsonSerializer.Serialize(new{action="install",project_path=projectPath,packages=new[]{"colorama"}}));True(!secondInstall.IsError&&secondInstall.ExitCode==0,"repeat dependency installation failed: "+secondInstall.Text);Equal(expectedEnvironment,secondInstall.ResolvedPath!);Equal(project,workspace.ProjectRootPath);
         var nestedWrong=Path.Combine(project,"Проект с пробелом",".venv");var doublyNestedWrong=Path.Combine(project,"Проект с пробелом","Проект с пробелом",".venv");True(!Directory.Exists(nestedWrong)&&!Directory.Exists(doublyNestedWrong),"cumulative project_path nesting reappeared");
         foreach(var reference in new[]{help.StandardOutputReference,help.StandardErrorReference}.Where(x=>!string.IsNullOrWhiteSpace(x)))try{File.Delete(reference!);}catch{}
+    });
+}
+
+static void LaboratoryPythonVersionMismatch()
+{
+    WithLaboratory((root,history)=>
+    {
+        var workspace=new LaboratoryWorkspace(root,history);
+        var runner=new LaboratoryProcessRunner(root);
+        LaboratoryToolResult Execute(object payload)
+        {
+            using var args=System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(payload));
+            return workspace.ExecuteAsync("python_environment",args.RootElement,runner,(_,_)=>Task.FromResult(true),CancellationToken.None,true).GetAwaiter().GetResult();
+        }
+        var project=Path.Combine(root,"snake_game");Directory.CreateDirectory(project);
+        var discover=Execute(new{action="discover",project_path="snake_game"});True(!discover.IsError&&discover.ExitCode==0,"discovery failed");
+        var create=Execute(new{action="create",project_path="snake_game",python_version="3.12"});
+        True(!create.IsError&&create.ExitCode==0,"creation failed: "+create.Text);
+        var python=Path.Combine(project,".venv","Scripts","python.exe");
+        True(File.Exists(python),"missing interpreter");
+        var match=Execute(new{action="create",project_path="snake_game",python_version="3.12"});
+        True(!match.IsError&&match.Outcome==LaboratoryToolOutcome.AlreadyExists&&match.Text.Contains("ACTUAL_VERSION: 3.12."),"matching version not verified: "+match.Text);
+        var mismatch=Execute(new{action="create",project_path="snake_game",python_version="3.14.7"});
+        True(mismatch.IsError&&mismatch.ErrorKind=="python_version_mismatch"&&mismatch.Text.Contains("3.14.7")&&mismatch.Text.Contains("3.12.")&&mismatch.ResolvedPath==Path.Combine(project,".venv")&&File.Exists(python),"mismatch lost version or changed environment: "+mismatch.Text);
+        var second=Execute(new{action="create",project_path="snake_game",environment_path=".venv-other",python_version="3.12"});
+        True(!second.IsError&&File.Exists(Path.Combine(project,".venv-other","Scripts","python.exe"))&&File.Exists(python),"second environment failed: "+second.Text);
+        var check=Execute(new{action="check",project_path="snake_game"});
+        True(!check.IsError&&check.Text.Contains(python)&&!Directory.Exists(Path.Combine(project,"snake_game")),"check used incorrect interpreter: "+check.Text);
+        var install=Execute(new{action="install",project_path="snake_game",packages=new[]{"colorama"}});
+        True(!install.IsError&&install.ExitCode==0,"install failed: "+install.Text);
+        var run=Execute(new{action="run",project_path="snake_game",arguments=new[]{"-c","import colorama,sys; print(sys.executable)"}});
+        True(!run.IsError&&run.ExitCode==0&&run.Text.Contains(python),"run used incorrect interpreter: "+run.Text);
     });
 }
 

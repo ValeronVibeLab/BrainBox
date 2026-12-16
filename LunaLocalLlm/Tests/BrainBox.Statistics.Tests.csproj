@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="ContextInspector\**\*.cs" />
+    <Compile Include="..\LaboratoryExecutionContext.cs" Link="LaboratoryExecutionContext.cs" />
     <Compile Include="..\AppText.cs" Link="AppText.cs" />
     <Compile Include="..\ModelStatistics.cs" Link="ModelStatistics.cs" />
     <Compile Include="..\VoiceActivityDetector.cs" Link="VoiceActivityDetector.cs" />

@@ -160,6 +160,8 @@ try
     if(searchHandler.SearchBodies.Count!=2)throw new Exception("Both search modes not exercised");
     Console.WriteLine("PASS: Search and recent results verified in transmitted requests and Context Inspector.");
 
+    await ProjectStateChecks.Run(root);
+
     if(Environment.GetEnvironmentVariable("BRAINBOX_FLOW_ROOT") is { } flowRoot)
     {
         string flowWorkspace=Path.Combine(flowRoot,"workspace");Directory.CreateDirectory(flowWorkspace);

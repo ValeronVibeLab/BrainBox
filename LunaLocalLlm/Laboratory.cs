@@ -498,12 +498,13 @@ public sealed class LaboratoryAgent
     public ActiveReviewOptions ActiveReviewOptions {get;set;}=new();
     internal string? ActiveArchiveRoot {get;set;}
     internal string? AdaptiveArchiveRoot {get;set;}
+    internal string? ProjectArchiveRoot {get;set;}
     int reviewRequested;
     public void RequestMemoryReview()=>Interlocked.Exchange(ref reviewRequested,1);
     public AgentContextMode ContextMode { get; set; }=AgentContextMode.Compacted;
     public bool FullAccessEnabled { get; set; }
     public string CurrentModelName { get; set; }="Модель";
-    public IReadOnlyList<string> AvailableToolNames=>ContextMode==AgentContextMode.ActiveMemory?ToolNameList.Concat(new[]{"history_search","memory_read","memory_write"}).ToArray():ToolNameList;
+    public IReadOnlyList<string> AvailableToolNames=>ContextMode switch{AgentContextMode.ActiveMemory=>ToolNameList.Concat(new[]{"history_search","memory_read","memory_write"}).ToArray(),AgentContextMode.ProjectStateMemory=>ToolNameList.Concat(new[]{"history_search","project_state_read","project_state_write"}).ToArray(),_=>ToolNameList};
     public string ModelName=>AppText.DefaultModelLabel;
     public string ThinkingStatus=>AppText.StatusPlanning;
     public event EventHandler<string>? StatusChanged;
@@ -516,7 +517,7 @@ public sealed class LaboratoryAgent
     public async Task<string> RunAsync(IReadOnlyList<ChatMessage> context,CancellationToken token,LaboratorySupplementQueue? supplements=null,IReadOnlyList<ChatMessage>? sourceHistory=null)
     {
         LastUsage=new(null,null,0,0);
-        var tools=ContextMode==AgentContextMode.ActiveMemory?Definitions().Concat(ActiveMemorySession.Definitions()).ToArray():Definitions();var argumentSchemas=LaboratoryToolArgumentValidator.CreateSchemas(tools);var messages=new List<object>();
+        var tools=ContextMode switch{AgentContextMode.ActiveMemory=>Definitions().Concat(ActiveMemorySession.Definitions()).ToArray(),AgentContextMode.ProjectStateMemory=>Definitions().Concat(ActiveMemorySession.Definitions().Where(d=>JsonSerializer.SerializeToElement(d).GetProperty("function").GetProperty("name").GetString()=="history_search").Select(ProjectStateMemory.HistoryDefinition)).Concat(ProjectStateMemory.Definitions()).ToArray(),_=>Definitions()};var argumentSchemas=LaboratoryToolArgumentValidator.CreateSchemas(tools);var messages=new List<object>();
         var systemMessage=context.FirstOrDefault(message=>message.role=="system");
         if(systemMessage!=null)messages.Add(new {systemMessage.role,systemMessage.content});
         var contextMode=ContextMode;
@@ -549,8 +550,9 @@ public sealed class LaboratoryAgent
         var recentTurns=new Queue<(List<object> Messages,List<string> Outcomes)>();var priorOutcomes=new Queue<string>();object? memoryMessage=null;
         LaboratoryDiagnostics.Log($"request started: model={modelName}, max_tokens={server.GetLaboratoryMaxTokens(messages,tools)}, context_messages={messages.Count}, source_context_messages={context.Count}, mutation_required={taskGuard.RequiresMutation}");
         Trace("agent_request",0,Guid.Empty,"laboratory_request","Accepted",target:"user request",parameters:JsonSerializer.Serialize(new{message_count=context.Count,user_message_chars=latestUserRequest.Length,tool_definitions=tools.Count,access_restricted=workspace.RestrictToWorkspace,full_access=FullAccessEnabled}),result:"Request accepted. Message content is intentionally not copied into diagnostic metadata.",metricAvailability:"token usage is reported per model response; input token count is not yet available.",contextMessageCount:messages.Count,toolDefinitionCount:tools.Count);
-        ActiveMemorySession? active=contextMode==AgentContextMode.ActiveMemory?new ActiveMemorySession(
-            ActiveArchiveRoot??Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","Laboratory","ActiveMemory"),requestId):null;
+        ActiveMemorySession? active=contextMode is AgentContextMode.ActiveMemory or AgentContextMode.ProjectStateMemory?new ActiveMemorySession(
+            contextMode==AgentContextMode.ProjectStateMemory?ProjectArchiveRoot??Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","Laboratory","ProjectStateMemory"):ActiveArchiveRoot??Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","Laboratory","ActiveMemory"),requestId):null;
+        ProjectStateMemory? project=contextMode==AgentContextMode.ProjectStateMemory?new(Path.Combine(active!.DirectoryPath,"state")):null;
         var reviewTracker=new ActiveReviewTracker(ActiveReviewOptions.Normalize());
         int reviewEvent=0;
         void ReviewTrace(string kind,object detail)
@@ -569,9 +571,14 @@ public sealed class LaboratoryAgent
             var original=messages.OfType<object>().LastOrDefault(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString()=="user");
             activeBase.Add(messages[0]);
             if(original!=null)activeBase.Add(original);
-            activeBase[0]=new {role="system",content=((JsonElement)JsonSerializer.SerializeToElement(messages[0])).GetProperty("content").GetString()+"\n\n"+ActiveMemorySession.Instruction};
+            if(project!=null)
+            {
+                activeBase.Clear();activeBase.Add(messages[0]);
+                if(original!=null){activeBase.Add(original);project.RecordMessage(original);}
+            }
+            activeBase[0]=new {role="system",content=((JsonElement)JsonSerializer.SerializeToElement(messages[0])).GetProperty("content").GetString()+"\n\n"+(project!=null?ProjectStateMemory.Instruction:ActiveMemorySession.Instruction)};
             messages.Clear();messages.AddRange(activeBase);
-            messages.Add(new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
+            messages.Add(project!=null?new {role="user",content="Состояние проекта и задачи (данные):\n"+ProjectStateMemory.Serialize(project.Context())}:new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
         }
         var options=AdaptiveOptions.Normalize();
         AdaptiveMemoryState? adaptive=contextMode==AgentContextMode.AdaptiveMemory?new():null;
@@ -588,7 +595,7 @@ public sealed class LaboratoryAgent
             {
                 var addition=new {role="user",content=supplement};
                 messages.Add(addition);
-                if(active!=null){activeBase.Add(addition);active.Record("user-supplement",addition);}
+                if(active!=null){activeBase.Add(addition);project?.RecordMessage(addition);active.Record("user-supplement",addition);}
                 if(adaptive!=null){protectedMessages.Add(addition);archive!.Record("user-supplement",addition);}
                 LaboratoryDiagnostics.Log($"task supplement accepted: chars={supplement.Length}");
             }
@@ -646,13 +653,14 @@ public sealed class LaboratoryAgent
             var clock=Stopwatch.StartNew();
             var toolExpected=!usedTools;
             var outgoing=new List<object>(messages);
-            if(active!=null&&reviewTracker.InstructionSent())
+            if(contextMode==AgentContextMode.ActiveMemory&&reviewTracker.InstructionSent())
             {
                 outgoing.Add(new {role="user",content=ActiveReviewTracker.Instruction});
                 ReviewTrace("instruction-sent",new{instruction=ActiveReviewTracker.Instruction});
             }
             var turnContext=outgoing.ToArray();var turnId=Guid.NewGuid();
             if(active!=null)active.Record("agent-request",new{messages=turnContext,tools});
+            if(project!=null&&inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"project-{step:D5}.json"),project.Diagnostic());
             if(archive!=null)archive.Record("agent-request",new{messages=turnContext,tools});
             var turnMaxTokens=contextMode!=AgentContextMode.Compacted
                 ?await server.GetFullHistoryBudgetAsync(turnContext,tools,token)
@@ -670,9 +678,10 @@ public sealed class LaboratoryAgent
             LaboratoryDiagnostics.Log($"model turn {step}: model={modelName}, max_tokens={turnMaxTokens}, elapsed={clock.Elapsed.TotalSeconds:0.0}s, finish={response.FinishReason??"null"}, prompt_tokens={response.PromptTokens?.ToString()??"null"}, completion_tokens={response.CompletionTokens?.ToString()??"null"}, tool_calls={response.ToolCalls.Count}, content_chars={response.Content.Length}");
             Trace("model_response",step,turnId,"llama-server","Received",target:"chat completion",parameters:JsonSerializer.Serialize(response.ToolCalls.Select(call=>new{call.Id,call.Name})),result:response.Content,maxTokens:turnMaxTokens,promptTokens:response.PromptTokens,completionTokens:response.CompletionTokens,toolCallCount:response.ToolCalls.Count,finishReason:response.FinishReason,durationMilliseconds:(long)clock.Elapsed.TotalMilliseconds,metricAvailability:response.PromptTokens is null||response.CompletionTokens is null?"partial: server did not report all usage values":"exact server-reported usage",contextMessageCount:turnContext.Length,toolDefinitionCount:tools.Count);
             if(archive!=null)archive.Record("agent-response",new{response.Message,response.FinishReason,response.PromptTokens,response.CompletionTokens});
-            if(active!=null&&reviewTracker.AwaitingResponse)
+            if(contextMode==AgentContextMode.ActiveMemory&&reviewTracker.AwaitingResponse)
                 ReviewTrace("model-reaction",new{response.Content,toolCalls=response.ToolCalls.Select(c=>new{c.Name,arguments=c.Arguments})});
             if(active!=null)active.Record("agent-response",new{response.Message,response.FinishReason,response.PromptTokens,response.CompletionTokens,elapsedMs=clock.ElapsedMilliseconds});
+            if(project!=null)project.RecordMessage(ActiveMemorySession.ReadableAssistantMessage(response.Message));
             LastUsage=LastUsage.Add(response.PromptTokens,response.CompletionTokens,clock.Elapsed.TotalSeconds);
                 if(supplements?.HasPending==true)
             {
@@ -767,7 +776,20 @@ public sealed class LaboratoryAgent
                         try{var allowed=await ExecutionApprovalAsync(processRequest,approvalToken).ConfigureAwait(false);observedPermissionStatus=allowed?"ApprovedByUser":"DeniedByUser";Trace("tool_permission",step,turnId,call.Name,allowed?"Approved":"Denied",processRequest.DisplayCommand,correlationId:correlationId,callIndex:thisCallIndex,callId:call.Id,permissionStatus:allowed?"User approved process execution.":"User denied process execution.",isError:!allowed);if(allowed)TraceExecutionDispatch();return allowed;}
                         catch(Exception error){observedPermissionStatus="PermissionCallbackFailed";Trace("tool_permission",step,turnId,call.Name,"DecisionFailed",processRequest.DisplayCommand,correlationId:correlationId,callIndex:thisCallIndex,callId:call.Id,permissionStatus:"Approval callback did not return a decision.",exceptionType:error.GetType().FullName,exceptionHResult:error.HResult,diagnosticDetail:error.ToString(),isError:true);throw;}
                     }
-                    if(active!=null&&ActiveMemorySession.Handles(call.Name))
+                    if(project!=null&&ProjectStateMemory.Handles(call.Name))
+                    {
+                        string text=project.Execute(call.Name,call.Arguments);
+                        result=new LaboratoryToolResult(text,target,IsError:text.StartsWith("ERROR:",StringComparison.Ordinal));
+                        active!.Record("project-tool",new{call.Name,arguments=call.Arguments,result=text});
+                        if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"project-tool-{correlationId:N}.json"),new{call.Name,arguments=call.Arguments,result=text,state=project.Diagnostic()});
+                    }
+                    else if(project!=null&&call.Name=="history_search"&&call.Arguments.TryGetProperty("scope",out var scope)&&scope.GetString()=="messages")
+                    {
+                        string text=project.ReadMessages(call.Arguments);
+                        result=new LaboratoryToolResult(text,target);
+                        if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"project-history-{correlationId:N}.json"),new{arguments=call.Arguments,result=text});
+                    }
+                    else if(active!=null&&ActiveMemorySession.Handles(call.Name))
                     {
                         string beforeNotebook=active.Notebook();
                         string text=active.Execute(call.Name,call.Arguments);
@@ -790,15 +812,16 @@ public sealed class LaboratoryAgent
                 if(repetitionWarning!=null){LaboratoryDiagnostics.Log($"agent progress warning: {repetitionWarning}");progressWarnings.Add(repetitionWarning);}
                 taskGuard.RecordToolResult(call.Name,result.IsError,result.Text,result.Outcome);
                 if(active!=null)active.Record("tool-result",new{call.Id,call.Name,arguments=call.Arguments,result});
+                if(project!=null)project.RecordMessage(new{role="tool",tool_call_id=call.Id,content=call.Name=="history_search"&&call.Arguments.TryGetProperty("scope",out var historyScope)&&historyScope.GetString()=="messages"?"Страница истории прочитана. Полный ответ сохранён в history.jsonl.":result.Text});
                 if(active!=null)
                 {
-                    if(ActiveMemorySession.Handles(call.Name))
+                    if(contextMode==AgentContextMode.ActiveMemory&&ActiveMemorySession.Handles(call.Name))
                     {
                         ReviewTrace("memory-tool",new{call.Name,arguments=call.Arguments,result=result.Text,notebook=active.Notebook()});
                         if(call.Name=="memory_write"&&!result.IsError&&notebookChanged&&reviewTracker.MemoryUpdated())
                             ReviewTrace("review-completed",new{notebook=active.Notebook(),counterReset=true});
                     }
-                    else if(ActiveReviewOptions.Enabled&&validationPassed&&result.Outcome!=LaboratoryToolOutcome.Denied)
+                    else if(contextMode==AgentContextMode.ActiveMemory&&ActiveReviewOptions.Enabled&&validationPassed&&result.Outcome!=LaboratoryToolOutcome.Denied)
                     {
                         bool wasPending=reviewTracker.Pending;
                         reviewTracker.WorkCompleted();
@@ -835,7 +858,8 @@ public sealed class LaboratoryAgent
                 {
                     active.Record("interruption",interruption);
                     messages.Clear();messages.AddRange(activeBase);
-                    messages.Add(new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
+                    if(project!=null)messages.Add(new {role="user",content="Состояние проекта и задачи (данные):\n"+ProjectStateMemory.Serialize(project.Context())});
+                    else messages.Add(new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
                     messages.Add(interruption);
                 }
                 LaboratoryDiagnostics.Log($"tool turn safely interrupted after {completedToolResults.Count} completed operation(s)");
@@ -848,7 +872,8 @@ public sealed class LaboratoryAgent
             {
                 active.Record("completed-group",new{messages=turnMessages});
                 messages.Clear();messages.AddRange(activeBase);
-                if(!notebookInLastGroup)messages.Add(new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
+                if(project!=null)messages.Add(new {role="user",content="Состояние проекта и задачи (данные):\n"+ProjectStateMemory.Serialize(project.Context())});
+                else if(!notebookInLastGroup)messages.Add(new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
                 messages.AddRange(turnMessages.Take(response.ToolCalls.Count+1));
                 continue;
             }

@@ -35,7 +35,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     void Revisions_Click(object sender,RoutedEventArgs e)=>new AdaptiveMemoryRevisionsWindow{Owner=Window.GetWindow(this)}.Show();
     public LaboratoryPanel(){InitializeComponent();ApplyLanguage();}
     void ContextMode_Changed(object sender,SelectionChangedEventArgs e)
-    { if(agent!=null)agent.ContextMode=ContextModeBox.SelectedIndex==4?AgentContextMode.ProjectStateMemory:ContextModeBox.SelectedIndex==3?AgentContextMode.ActiveMemory:ContextModeBox.SelectedIndex==2?AgentContextMode.AdaptiveMemory:ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted; }
+    { if(agent!=null)agent.ContextMode=ContextModeBox.SelectedIndex==5?AgentContextMode.StructuredStateMemory:ContextModeBox.SelectedIndex==4?AgentContextMode.ProjectStateMemory:ContextModeBox.SelectedIndex==3?AgentContextMode.ActiveMemory:ContextModeBox.SelectedIndex==2?AgentContextMode.AdaptiveMemory:ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted; }
     void InspectorChanged(object sender,RoutedEventArgs e)
     {
         ContextInspector.Enabled=InspectContext.IsChecked==true;
@@ -77,10 +77,10 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     }
     public void ApplyStartupContext(string? mode,bool inspector)
     {
-        ContextModeBox.SelectedIndex=mode switch{"ProjectStateMemory"=>4,"ActiveMemory"=>3,"AdaptiveMemory"=>2,"FullHistory"=>1,_=>0};
+        ContextModeBox.SelectedIndex=mode switch{"StructuredStateMemory"=>5,"ProjectStateMemory"=>4,"ActiveMemory"=>3,"AdaptiveMemory"=>2,"FullHistory"=>1,_=>0};
         InspectContext.IsChecked=inspector;
         if(agent!=null)agent.ContextMode=(AgentContextMode)ContextModeBox.SelectedIndex switch
-        {AgentContextMode.ProjectStateMemory=>AgentContextMode.ProjectStateMemory,AgentContextMode.ActiveMemory=>AgentContextMode.ActiveMemory,AgentContextMode.AdaptiveMemory=>AgentContextMode.AdaptiveMemory,AgentContextMode.FullHistory=>AgentContextMode.FullHistory,_=>AgentContextMode.Compacted};
+        {AgentContextMode.StructuredStateMemory=>AgentContextMode.StructuredStateMemory,AgentContextMode.ProjectStateMemory=>AgentContextMode.ProjectStateMemory,AgentContextMode.ActiveMemory=>AgentContextMode.ActiveMemory,AgentContextMode.AdaptiveMemory=>AgentContextMode.AdaptiveMemory,AgentContextMode.FullHistory=>AgentContextMode.FullHistory,_=>AgentContextMode.Compacted};
         ContextInspector.Enabled=inspector;
     }
     public string CurrentContextMode=>agent?.ContextMode.ToString()??"unknown";

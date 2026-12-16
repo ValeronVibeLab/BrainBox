@@ -27,7 +27,7 @@ public sealed class ActiveMemorySession
         {
             var item=JsonSerializer.SerializeToElement(data);
             string? tool=item.GetProperty("Name").GetString();
-            if(tool!=null&&!Handles(tool)&&!ProjectStateMemory.Handles(tool))
+            if(tool!=null&&!Handles(tool)&&!ProjectStateMemory.Handles(tool)&&!StructuredStateMemory.Handles(tool))
                 operations.Add(new(operations.Count+1,tool,item.GetProperty("arguments").Clone(),
                     item.GetProperty("result").GetProperty("Text").GetString()??string.Empty));
         }

@@ -161,6 +161,7 @@ try
     Console.WriteLine("PASS: Search and recent results verified in transmitted requests and Context Inspector.");
 
     await ProjectStateChecks.Run(root);
+    await StructuredChecks.Run(root);
 
     if(Environment.GetEnvironmentVariable("BRAINBOX_FLOW_ROOT") is { } flowRoot)
     {

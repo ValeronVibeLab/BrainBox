@@ -162,6 +162,7 @@ try
 
     await ProjectStateChecks.Run(root);
     await StructuredChecks.Run(root);
+    await ReflectiveChecks.Run(root);
 
     if(Environment.GetEnvironmentVariable("BRAINBOX_FLOW_ROOT") is { } flowRoot)
     {

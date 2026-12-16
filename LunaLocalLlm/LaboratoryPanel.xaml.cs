@@ -18,6 +18,8 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public event Action? StopTaskRequested;
 
     public LaboratoryPanel(){InitializeComponent();ApplyLanguage();}
+    void ContextMode_Changed(object sender,SelectionChangedEventArgs e)
+    { if(agent!=null)agent.ContextMode=ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted; }
     void InspectorChanged(object sender,RoutedEventArgs e)
     {
         ContextInspector.Enabled=InspectContext.IsChecked==true;
@@ -29,6 +31,8 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     }
     public void ApplyLanguage()
     {
+        ContextModeLabel.Text=AppText.Pick("Контекст","Context");
+        ClearSnapshotsButton.Content=AppText.Pick("Очистить снимки","Clear snapshots");
         DevelopmentTitle.Text=AppText.Pick("Разработка","Development");
         WorkspaceLabel.Text=AppText.Pick("Рабочая папка","Workspace folder");
         ChooseWorkspaceButton.Content=AppText.Pick("Обзор…","Browse…");

@@ -494,6 +494,7 @@ public sealed class LaboratoryAgent
     readonly LaboratoryProcessRunner processRunner;
     static readonly string[] ToolNameList=["list_files","read_file","read_lines","write_file","replace_text","replace_file","apply_patch","delete_file","delete_directory","move_file","move_path","copy_path","create_directory","find_files","search_text","file_info","binary_info","compare_files","run_process","process_status","process_output","process_stdin","stop_process","tool_help","python_environment"];
     public bool Enabled { get; set; }
+    public AgentContextMode ContextMode { get; set; }=AgentContextMode.Compacted;
     public bool FullAccessEnabled { get; set; }
     public string CurrentModelName { get; set; }="Модель";
     public IReadOnlyList<string> AvailableToolNames=>ToolNameList;
@@ -512,7 +513,9 @@ public sealed class LaboratoryAgent
         var tools=Definitions();var argumentSchemas=LaboratoryToolArgumentValidator.CreateSchemas(tools);var messages=new List<object>();
         var systemMessage=context.FirstOrDefault(message=>message.role=="system");
         if(systemMessage!=null)messages.Add(new {systemMessage.role,systemMessage.content});
-        foreach(var message in context.Where(message=>message.role!="system").TakeLast(8))messages.Add(new {message.role,message.content});
+        var contextMode=ContextMode;
+        var initialMessages=(contextMode==AgentContextMode.FullHistory&&sourceHistory!=null?sourceHistory:context).Where(message=>message.role!="system");
+        foreach(var message in contextMode==AgentContextMode.FullHistory?initialMessages:initialMessages.TakeLast(8))messages.Add(new {message.role,message.content});
         var access=workspace.RestrictToWorkspace?"Ограничение рабочей папкой ВКЛЮЧЕНО: файловые операции и cwd должны оставаться внутри workspace; разрешены команды python, py, dotnet, node и uv, а также относительный путь к .exe внутри workspace. Абсолютные пути файлов и cwd допустимы только внутри workspace; абсолютный путь к executable и внешние программы, включая cmd.exe и powershell.exe, блокируются. Reparse points всегда запрещены.":"Ограничение рабочей папкой ВЫКЛЮЧЕНО: файловые операции, cwd и программы могут указывать на доступные Windows пути за пределами workspace. Reparse points по-прежнему запрещены.";
         var safety=$"# Лаборатория BrainBox\nWorkspace root: {workspace.RootPath}. Project root и cwd по умолчанию совпадают с workspace root. Относительные пути файловых инструментов считаются от workspace root; project_path выбирает вложенный проект для python_environment, environment_path задаёт его окружение, working_directory — cwd команды. Проверяй зависимости и версии до установки; Python run запускает аргументы напрямую, без shell. Для реальных действий вызывай инструменты; не выдавай текст за созданный файл. Проверяй stdout, stderr, exit code и фактический результат. Фоновая команда может быть ожидаемым успешным результатом; STARTED означает только запуск, проверяй её назначение и состояние через process_status/process_output. {access} {(FullAccessEnabled?"Полный доступ включён: подтверждение запуска не требуется; ограничение рабочей папкой остаётся самостоятельным переключателем.":"Полный доступ выключен: запуск каждого процесса требует подтверждения; доступ к путям определяется ограничением рабочей папкой.")}";
         var passport=await LaboratoryEnvironmentPassport.CreateAsync(token);
@@ -522,7 +525,7 @@ public sealed class LaboratoryAgent
         if(messages.FirstOrDefault() is { } first&&first.GetType().GetProperty("role")!=null&&context.FirstOrDefault()?.role=="system")messages[0]=new {role="system",content=safety.Trim()+"\n\n"+context[0].content};else messages.Insert(0,new {role="system",content=safety.Trim()});
         var final=new StringBuilder();var usedTools=false;var lengthRecoveryUsed=false;var modelName=CurrentModelName;var requestId=Guid.NewGuid();
         var inspect=ContextInspector.Enabled;var inspectionSession=Guid.NewGuid();var lineage=new ContextLineage();
-        if(inspect)
+        if(inspect&&contextMode==AgentContextMode.Compacted)
         {
             var retained=context.Where(m=>m.role!="system").TakeLast(8).ToHashSet();
             foreach(var m in context.Where(m=>m.role!="system"&&!retained.Contains(m)))
@@ -558,14 +561,16 @@ public sealed class LaboratoryAgent
             var clock=Stopwatch.StartNew();
             var toolExpected=!usedTools;
             var turnContext=messages.ToArray();var turnId=Guid.NewGuid();
-            var turnMaxTokens=server.GetLaboratoryMaxTokens(turnContext,tools);
-            if(turnMaxTokens<256)throw new LaboratoryGenerationLimitException(AppText.Pick("Контекст лаборатории заполнен. Начните новое задание или увеличьте контекст модели.","The development context is full. Start a new task or increase the model context."));
+            var turnMaxTokens=contextMode==AgentContextMode.FullHistory
+                ?await server.GetFullHistoryBudgetAsync(turnContext,tools,token)
+                :server.GetLaboratoryMaxTokens(turnContext,tools);
+            if(turnMaxTokens<256)throw new LaboratoryGenerationLimitException(AppText.Pick("Выполнение приостановлено: контекст лаборатории заполнен. Увеличьте контекст модели или начните новое задание.","Execution paused: the development context is full. Increase the model context or start a new task."));
             ToolChatResult response;
             var modelRequestParameters=JsonSerializer.Serialize(new{max_tokens=turnMaxTokens,context_message_count=turnContext.Length,tool_definition_count=tools.Count,tool_choice="auto",prompt_content="not retained",prompt_token_count="server usage unavailable until response"});
             var contextComposition=new {system_json_chars=JsonSerializer.Serialize(turnContext.Where(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString()=="system")).Length,tool_schema_json_chars=JsonSerializer.Serialize(tools).Length,tool_result_json_chars=JsonSerializer.Serialize(turnContext.Where(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString()=="tool")).Length,other_messages_json_chars=JsonSerializer.Serialize(turnContext.Where(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString() is not ("system" or "tool"))).Length,precision="JSON characters, not tokens; server applies chat template and special tokens"};
             Trace("context_composition",step,turnId,"laboratory_agent","Measured",parameters:JsonSerializer.Serialize(contextComposition),result:"Component sizes are serialized character counts; exact per-component model tokens unavailable.");
             Trace("model_request",step,turnId,"llama-server","Sent",target:"chat completion",parameters:modelRequestParameters,result:"Request dispatched; prompts and credentials are not stored.",maxTokens:turnMaxTokens,contextMessageCount:turnContext.Length,toolDefinitionCount:tools.Count,metricAvailability:"prompt tokens unavailable until server response");
-            var snapshot=inspect?new ContextSnapshot(inspectionSession,requestId,turnId,step,lineage.Capture(turnContext),new{source_history=sourceHistory??context,built_context=context,source_history_json_chars=JsonSerializer.Serialize(sourceHistory??context).Length,agent_history_json_chars=JsonSerializer.Serialize(turnContext).Length,system_json_chars=contextComposition.system_json_chars,tool_schema_json_chars=contextComposition.tool_schema_json_chars,tool_result_json_chars=contextComposition.tool_result_json_chars,other_messages_json_chars=contextComposition.other_messages_json_chars,precision="serialized characters, not tokens; source to built context uses existing history preference and model budget"}):null;
+            var snapshot=inspect?new ContextSnapshot(inspectionSession,requestId,turnId,step,lineage.Capture(turnContext),new{context_mode=contextMode.ToString(),source_history=sourceHistory??context,built_context=context,source_history_json_chars=JsonSerializer.Serialize(sourceHistory??context).Length,agent_history_json_chars=JsonSerializer.Serialize(turnContext).Length,system_json_chars=contextComposition.system_json_chars,tool_schema_json_chars=contextComposition.tool_schema_json_chars,tool_result_json_chars=contextComposition.tool_result_json_chars,other_messages_json_chars=contextComposition.other_messages_json_chars,precision="serialized characters, not tokens; source to built context uses existing history preference and model budget"}):null;
             try{response=await server.ToolChatAsync(turnContext,tools,false,token,turnMaxTokens,snapshot);}
             catch(ToolArgumentParseException error){LogToolArgumentParseFailure(modelName,step,clock.Elapsed,error);Trace("model_response",step,turnId,"llama-server","InvalidToolArguments",target:error.ToolName,result:error.Message,maxTokens:error.MaxTokens,promptTokens:error.PromptTokens,completionTokens:error.CompletionTokens,toolCallCount:error.ToolCallCount,finishReason:error.FinishReason,durationMilliseconds:(long)clock.Elapsed.TotalMilliseconds,metricAvailability:"usage fields from server; unavailable values are null",exceptionType:error.GetType().FullName,diagnosticDetail:error.ToString(),isError:true);throw;}
             catch(Exception error){LaboratoryDiagnostics.Log($"model turn {step} failed after {clock.Elapsed.TotalSeconds:0.0}s: {error.GetType().Name}: {error.Message}");Trace("model_response",step,turnId,"llama-server",token.IsCancellationRequested?"Cancelled":"Failed",target:"chat completion",result:$"{error.GetType().Name}: {error.Message}",maxTokens:turnMaxTokens,durationMilliseconds:(long)clock.Elapsed.TotalMilliseconds,metricAvailability:"token usage unavailable because no response was received",exceptionType:error.GetType().FullName,exceptionHResult:error.HResult,diagnosticDetail:error.ToString(),isError:true);throw;}
@@ -585,12 +590,12 @@ public sealed class LaboratoryAgent
                     lengthRecoveryUsed=true;
                     LaboratoryDiagnostics.Log($"tool recovery started: model={modelName}, max_tokens={turnMaxTokens}, reason=length, tool_calls=0");
                     var recoveryContext=turnContext.Append(new {role="user",content=LaboratoryToolRecovery.ImmediateToolInstruction}).ToArray();var recoveryTurnId=Guid.NewGuid();
-                    var recoveryMaxTokens=server.GetLaboratoryMaxTokens(recoveryContext,tools);
+                    var recoveryMaxTokens=contextMode==AgentContextMode.FullHistory?await server.GetFullHistoryBudgetAsync(recoveryContext,tools,token):server.GetLaboratoryMaxTokens(recoveryContext,tools);
                     if(recoveryMaxTokens<256)throw new LaboratoryGenerationLimitException(AppText.Pick("Недостаточно места в контексте для повторной попытки вызова инструмента.","Not enough context space for a tool retry."));
                     var recoveryClock=Stopwatch.StartNew();
                     ToolChatResult recovery;
                     Trace("model_recovery_request",step,recoveryTurnId,"llama-server","Sent",target:"tool recovery",parameters:JsonSerializer.Serialize(new{max_tokens=recoveryMaxTokens,context_message_count=recoveryContext.Length,tool_definition_count=tools.Count,tool_choice="auto",prompt_content="not retained"}),result:"Correction instruction appended; prompt contents and credentials are not stored.",maxTokens:recoveryMaxTokens,contextMessageCount:recoveryContext.Length,toolDefinitionCount:tools.Count,metricAvailability:"prompt tokens unavailable until server response");
-                    var recoverySnapshot=inspect?new ContextSnapshot(inspectionSession,requestId,recoveryTurnId,step,new{messages=recoveryContext},new{reason="existing length recovery; instruction appended"}):null;
+                    var recoverySnapshot=inspect?new ContextSnapshot(inspectionSession,requestId,recoveryTurnId,step,new{messages=recoveryContext},new{context_mode=contextMode.ToString(),reason="existing length recovery; instruction appended"}):null;
                     try{recovery=await server.ToolChatAsync(recoveryContext,tools,false,token,recoveryMaxTokens,recoverySnapshot);}
                     catch(ToolArgumentParseException error){LogToolArgumentParseFailure(modelName,step,recoveryClock.Elapsed,error,"tool recovery");Trace("model_recovery_response",step,recoveryTurnId,"llama-server","InvalidToolArguments",target:error.ToolName,result:error.Message,maxTokens:error.MaxTokens,promptTokens:error.PromptTokens,completionTokens:error.CompletionTokens,toolCallCount:error.ToolCallCount,finishReason:error.FinishReason,durationMilliseconds:(long)recoveryClock.Elapsed.TotalMilliseconds,exceptionType:error.GetType().FullName,diagnosticDetail:error.ToString(),isError:true);throw;}
                     catch(Exception error){LaboratoryDiagnostics.Log($"tool recovery failed after {recoveryClock.Elapsed.TotalSeconds:0.0}s: {error.GetType().Name}: {error.Message}");Trace("model_recovery_response",step,recoveryTurnId,"llama-server",token.IsCancellationRequested?"Cancelled":"Failed",target:"tool recovery",result:$"{error.GetType().Name}: {error.Message}",maxTokens:recoveryMaxTokens,durationMilliseconds:(long)recoveryClock.Elapsed.TotalMilliseconds,metricAvailability:"token usage unavailable because no response was received",exceptionType:error.GetType().FullName,exceptionHResult:error.HResult,diagnosticDetail:error.ToString(),isError:true);throw;}
@@ -696,8 +701,9 @@ public sealed class LaboratoryAgent
             }
             var turnMessages=new List<object>{response.Message};turnMessages.AddRange(completedToolResults);
             if(progressWarnings.Count>0){turnMessages.Add(new {role="user",content="Диагностика BrainBox: несколько одинаковых результатов без видимого продвижения. Проверь первопричину и пересмотри стратегию, если повтор не является необходимым ожиданием или проверкой. " + string.Join(" ",progressWarnings)});LaboratoryDiagnostics.Log($"agent progress notice sent: count={progressWarnings.Count}");}
-            messages.AddRange(turnMessages);recentTurns.Enqueue((turnMessages,memoryOutcomes));
-            if(recentTurns.Count>4)
+            messages.AddRange(turnMessages);
+            if(contextMode==AgentContextMode.Compacted)recentTurns.Enqueue((turnMessages,memoryOutcomes));
+            if(contextMode==AgentContextMode.Compacted&&recentTurns.Count>4)
             {
                 var old=recentTurns.Dequeue();foreach(var item in old.Messages){var index=messages.FindIndex(message=>ReferenceEquals(message,item));if(index>=0){if(inspect)lineage.Removed(item,"agent turn older than four retained turns");messages.RemoveAt(index);}}
                 foreach(var outcome in old.Outcomes){priorOutcomes.Enqueue(outcome.Length>500?outcome[..500]:outcome);while(priorOutcomes.Count>40)priorOutcomes.Dequeue();}

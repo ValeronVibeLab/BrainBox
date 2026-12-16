@@ -262,6 +262,30 @@ public sealed class LlamaServer
     public int GetLaboratoryMaxTokens(IReadOnlyList<object> messages,IReadOnlyList<object> tools)
         =>LaboratoryGenerationBudget.Calculate(contextSize,JsonSerializer.Serialize(messages).Length+JsonSerializer.Serialize(tools).Length);
 
+    internal async Task<int> GetFullHistoryBudgetAsync(IReadOnlyList<object> messages,IReadOnlyList<object> tools,CancellationToken token)
+    {
+        if(http==null)throw new InvalidOperationException("Engine is not loaded.");
+        // Reconstruct with the same template inputs as the completion request.
+        // Fail closed if the server cannot provide a count.
+        try
+        {
+            using var template=await http.PostAsJsonAsync("/apply-template",new{messages,tools,tool_choice="auto",add_generation_prompt=true,chat_template_kwargs=new{enable_thinking=false}},token);
+            template.EnsureSuccessStatusCode();
+            using var rendered=JsonDocument.Parse(await template.Content.ReadAsStreamAsync(token));
+            var prompt=rendered.RootElement.GetProperty("prompt").GetString()??throw new InvalidOperationException("Missing rendered prompt.");
+            using var response=await http.PostAsJsonAsync("/tokenize",new{content=prompt,add_special=true},token);
+            response.EnsureSuccessStatusCode();
+            using var tokens=JsonDocument.Parse(await response.Content.ReadAsStreamAsync(token));
+            var count=tokens.RootElement.GetProperty("tokens").GetArrayLength();
+            return (int)Math.Clamp((long)contextSize-count-1024,0,LaboratoryGenerationBudget.PreferredMaxTokens);
+        }
+        catch(OperationCanceledException){throw;}
+        catch(Exception error)
+        {
+            throw new LaboratoryGenerationLimitException(AppText.Pick("Выполнение приостановлено: сервер не подтвердил размер полного контекста. ","Execution paused: the server could not verify full context size. ")+error.GetType().Name);
+        }
+    }
+
     public void UpdateGenerationSettings(ModelProfile profile)
     {
         var validation=profile.Validate();if(validation!=null)throw new ArgumentException(validation,nameof(profile));

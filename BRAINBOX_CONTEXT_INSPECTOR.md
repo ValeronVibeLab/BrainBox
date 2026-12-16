@@ -15,4 +15,10 @@ The bundled llama-server build 12211 (7d7f02875) advertises --log-prompts-dir an
 
 ## Verification
 
+## Context modes
+
+The Development panel defaults to Compacted. Full History keeps the source conversation when history is enabled, all subsequent agent turns and user supplements. It does not create compaction summaries. The selected mode is captured at task start and recorded in inspector snapshots. Switching the selector affects the next task.
+
+Local Full History requests use /apply-template with the tool definitions and thinking setting, then /tokenize on the rendered prompt. This is a reconstruction of the server template, with a 1,024-token reserve. If the endpoints fail, execution pauses before sending a completion. OpenAI does not expose an equivalent tokenizer here, so cloud mode uses a conservative UTF-8 byte estimate with a 4,096-token reserve. At fewer than 256 available output tokens the task pauses with a notification. Compacted retains its previous budget calculation and behavior.
+
 The ContextInspector test runs the real laboratory loop against a scripted HTTP handler. It checks byte-equivalent request snapshots, response capture, tool failure, user supplement and compaction. Run `dotnet run --project LunaLocalLlm/Tests/ContextInspector/BrainBox.ContextInspector.Tests.csproj -c Release`. This is a deterministic integration test, not a live model quality test.

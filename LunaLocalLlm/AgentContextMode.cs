@@ -1,0 +1,3 @@
+namespace LunaLocalLlm;
+
+public enum AgentContextMode { Compacted, FullHistory }

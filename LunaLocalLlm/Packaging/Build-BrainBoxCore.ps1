@@ -1,5 +1,5 @@
 param(
-    [string]$OutputPath = (Join-Path $PSScriptRoot '..\artifacts\BrainBox-Core-0.3.1-beta-win-x64'),
+    [string]$OutputPath = (Join-Path $PSScriptRoot '..\artifacts\BrainBox-Core-0.4.0-beta-win-x64'),
     [string]$LlamaRuntimeSource = (Join-Path $PSScriptRoot '..\bin\Release\net10.0-windows'),
     [string]$VoiceRuntimeSource = (Join-Path $PSScriptRoot '..\VoiceRuntime'),
     [string]$WhisperRuntimeSource = (Join-Path $PSScriptRoot '..\WhisperRuntime')
@@ -51,7 +51,7 @@ foreach($file in 'LICENSE.txt','ThirdPartyNotices.txt'){
 }
 $OutputPath=[IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Force -Path (Split-Path $OutputPath -Parent) | Out-Null
-dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -p:Version=0.3.1-beta -p:DebugType=None -p:ExcludeVoiceRuntime=true -p:ExcludeWhisperRuntime=true -p:ExcludeLlamaRuntime=true -o $OutputPath
+dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -p:Version=0.4.0-beta -p:DebugType=None -p:ExcludeVoiceRuntime=true -p:ExcludeWhisperRuntime=true -p:ExcludeLlamaRuntime=true -o $OutputPath
 if($LASTEXITCODE -ne 0){throw 'Core publish failed.'}
 foreach($entry in @(@{Source='server.py';Target='VoiceRuntime\server.py'},@{Source='runtime';Target='VoiceRuntime\runtime'},@{Source='models';Target='VoiceRuntime\models'},@{Source='Release';Target='WhisperRuntime\Release'},@{Source='ggml-base.bin';Target='WhisperRuntime\ggml-base.bin'})){
     $destination=Join-Path $OutputPath $entry.Target
@@ -90,7 +90,7 @@ if(Test-Path -LiteralPath (Join-Path $OutputPath 'prerequisites\VC_redist.x64.ex
 foreach($pattern in 'TtsRuntime','torch','torchgen'){
     if(Get-ChildItem -LiteralPath $OutputPath -Recurse -Directory -Filter $pattern){throw "Unwanted legacy runtime: $pattern"}
 }
-Write-Host "BrainBox Core 0.3.1-beta ready: $OutputPath"
+Write-Host "BrainBox Core 0.4.0-beta ready: $OutputPath"
 $gitRoot=(& git -C $projectRoot rev-parse --show-toplevel 2>$null)
 if($LASTEXITCODE -eq 0 -and $gitRoot){
     $commit=(& git -C $gitRoot rev-parse HEAD).Trim()

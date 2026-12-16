@@ -1,3 +1,9 @@
+# BrainBox Core 0.4.0-beta
+
+Portable для Windows. Локальные GGUF и OpenAI API, режим разработки и модульная память. Настройки доступны в разделе «Модули памяти». Полная диагностика по умолчанию выключена.
+
+Права на распространение Lira Voice 70k требуют подтверждения. См. `LunaLocalLlm/Packaging/MODEL_CARD.md`.
+
 # Luna Local LLM
 
 ## Core 0.3.1-beta — голосовой диалог

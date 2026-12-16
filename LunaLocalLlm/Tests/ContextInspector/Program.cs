@@ -42,6 +42,30 @@ try
     try { await new LaboratoryAgent(smallEngine,new LaboratoryWorkspace(Path.Combine(root,"small-workspace"),Path.Combine(root,"small-operations"))){ContextMode=AgentContextMode.FullHistory}.RunAsync([new ChatMessage("user","Inspect workspace")],CancellationToken.None);throw new Exception("Context limit not enforced"); }
     catch(LaboratoryGenerationLimitException) { if(smallHandler.Bodies.Count!=0)throw new Exception("Completion sent after context limit"); }
     Console.WriteLine("PASS: Full History pauses before completion when context is exhausted.");
+    foreach(bool failFirst in new[]{false,true})
+    {
+        using var adaptiveHandler=new AdaptiveScript(failFirst);
+        using var adaptiveHttp=new HttpClient(adaptiveHandler){BaseAddress=new Uri("http://localhost")};
+        var adaptiveEngine=new HybridModelEngine();adaptiveEngine.UseDiagnosticClient(adaptiveHttp);
+        var adaptiveAgent=new LaboratoryAgent(adaptiveEngine,new LaboratoryWorkspace(Path.Combine(root,"adaptive-workspace"),Path.Combine(root,"adaptive-operations")))
+        {ContextMode=AgentContextMode.AdaptiveMemory,AdaptiveOptions=new(true,2,2048),AdaptiveArchiveRoot=Path.Combine(root,"memory")};
+        await adaptiveAgent.RunAsync([new ChatMessage("user","Original task")],CancellationToken.None);
+        if(adaptiveHandler.Reviews<1)throw new Exception("No review");
+        if(failFirst&&!adaptiveHandler.AfterFailureRetained)throw new Exception("Failed review lost history");
+        if(!adaptiveHandler.AfterSuccessCleared)throw new Exception("Accepted review did not clear covered turns");
+        if(!adaptiveHandler.AllAgentRequests.All(b=>b.Contains("Original task")))throw new Exception("Task lost");
+    }
+    Console.WriteLine("PASS: Adaptive Memory success and failure preserve correct boundaries.");
+    using var manualHandler=new AdaptiveScript(false);
+    using var manualHttp=new HttpClient(manualHandler){BaseAddress=new Uri("http://localhost")};
+    var manualEngine=new HybridModelEngine();manualEngine.UseDiagnosticClient(manualHttp);
+    var manualAgent=new LaboratoryAgent(manualEngine,new LaboratoryWorkspace(Path.Combine(root,"manual-workspace"),Path.Combine(root,"manual-operations")))
+    {ContextMode=AgentContextMode.AdaptiveMemory,AdaptiveOptions=new(true,100,2048),AdaptiveArchiveRoot=Path.Combine(root,"memory")};
+    manualHandler.FirstAgentRequest=manualAgent.RequestMemoryReview;
+    await manualAgent.RunAsync([new ChatMessage("user","Original task")],CancellationToken.None);
+    if(manualHandler.Reviews!=1)throw new Exception("Manual review missing");
+    Console.WriteLine("PASS: Manual review at group boundary.");
+
 }
 finally{ContextInspector.Enabled=false;ContextInspector.TestDirectory=null;}
 
@@ -62,3 +86,40 @@ sealed class Script(LaboratorySupplementQueue supplements):HttpMessageHandler
     }
     static HttpResponseMessage JsonResponse(string json)=>new(HttpStatusCode.OK){Content=new StringContent(json,Encoding.UTF8,"application/json")};
 }
+
+sealed class AdaptiveScript(bool failFirst):HttpMessageHandler
+{
+    public int Reviews {get;private set;}
+    public bool AfterFailureRetained {get;private set;}
+    public bool AfterSuccessCleared {get;private set;}
+    public List<string> AllAgentRequests {get;}=[];
+    public Action? FirstAgentRequest {get;set;}
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+    {
+        string path=request.RequestUri!.AbsolutePath;
+        if(path=="/apply-template")return Reply("{\"prompt\":\"test\"}");
+        if(path=="/tokenize")return Reply("{\"tokens\":[1]}");
+        string body=await request.Content!.ReadAsStringAsync(token);
+        using var doc=JsonDocument.Parse(body);
+        bool review=!doc.RootElement.TryGetProperty("tools",out _);
+        object message;
+        if(review)
+        {
+            Reviews++;
+            string memory=JsonSerializer.Serialize(new{goal="Original task",confirmedFacts=Array.Empty<string>(),projectState="",significantActions=Array.Empty<string>(),errors=Array.Empty<string>(),failedApproaches=Array.Empty<string>(),unresolvedIssues=Array.Empty<string>(),alternatives=Array.Empty<string>(),nextDirection="",notes=Array.Empty<string>()});
+            message=new{role="assistant",content=failFirst&&Reviews==1?"invalid":memory};
+        }
+        else
+        {
+            AllAgentRequests.Add(body);
+            int n=AllAgentRequests.Count;
+            if(n==1)FirstAgentRequest?.Invoke();
+            if(failFirst&&Reviews==1&&body.Contains("call1"))AfterFailureRetained=true;
+            if(Reviews>=(failFirst?2:1)&&!body.Contains("call1")&&body.Contains("confirmedFacts"))AfterSuccessCleared=true;
+            message=n>=7?new{role="assistant",content="Done"}:new{role="assistant",content=(string?)null,tool_calls=new[]{new{id="call"+n,type="function",function=new{name="list_files",arguments="{}"}}}};
+        }
+        return Reply(JsonSerializer.Serialize(new{choices=new[]{new{message,finish_reason="stop"}},usage=new{prompt_tokens=100,completion_tokens=20}}));
+    }
+    static HttpResponseMessage Reply(string json)=>new(HttpStatusCode.OK){Content=new StringContent(json,Encoding.UTF8,"application/json")};
+}
+

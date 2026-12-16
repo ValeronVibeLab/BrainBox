@@ -217,9 +217,10 @@ public sealed class LlamaServer
     internal async Task<ToolChatResult> ToolChatAsync(IReadOnlyList<object> messages,IReadOnlyList<object> tools,bool requireTool,CancellationToken cancellationToken,int? maxTokensOverride=null,ContextSnapshot? snapshot=null)
     {
         if(http==null)throw new InvalidOperationException(AppText.Pick("Движок не загружен.","Engine is not loaded."));
-        if(!SupportsTools)throw new InvalidOperationException(AppText.Pick("Шаблон загруженной модели не поддерживает вызовы инструментов.","The loaded model template does not support tool calls."));
+        if(tools.Count>0&&!SupportsTools)throw new InvalidOperationException(AppText.Pick("Шаблон загруженной модели не поддерживает вызовы инструментов.","The loaded model template does not support tool calls."));
         var maxTokens=maxTokensOverride??activeProfile.MaxTokens;if(maxTokens<1)throw new ArgumentOutOfRangeException(nameof(maxTokensOverride));
         var request=new Dictionary<string,object>{{"model","local"},{"messages",messages},{"tools",tools},{"tool_choice",requireTool?"required":"auto"},{"stream",false},{"temperature",activeProfile.Temperature},{"top_p",activeProfile.TopP},{"top_k",activeProfile.TopK},{"min_p",activeProfile.MinP},{"repeat_penalty",activeProfile.RepeatPenalty},{"frequency_penalty",activeProfile.FrequencyPenalty},{"presence_penalty",activeProfile.PresencePenalty},{"seed",activeProfile.Seed},{"max_tokens",maxTokens},{"chat_template_kwargs",new{enable_thinking=false}}};
+        if(tools.Count==0){request.Remove("tools");request.Remove("tool_choice");}
         using var diagnosticRequest=snapshot==null?null:new HttpRequestMessage(HttpMethod.Post,"/v1/chat/completions");
         using var response=snapshot==null?await http.PostAsJsonAsync("/v1/chat/completions",request,cancellationToken):await ContextInspector.SendAsync(http,diagnosticRequest!,request,snapshot,cancellationToken);
         if(!response.IsSuccessStatusCode)

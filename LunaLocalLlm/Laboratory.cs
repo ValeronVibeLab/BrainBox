@@ -494,6 +494,10 @@ public sealed class LaboratoryAgent
     readonly LaboratoryProcessRunner processRunner;
     static readonly string[] ToolNameList=["list_files","read_file","read_lines","write_file","replace_text","replace_file","apply_patch","delete_file","delete_directory","move_file","move_path","copy_path","create_directory","find_files","search_text","file_info","binary_info","compare_files","run_process","process_status","process_output","process_stdin","stop_process","tool_help","python_environment"];
     public bool Enabled { get; set; }
+    public AdaptiveMemoryOptions AdaptiveOptions {get;set;}=new();
+    internal string? AdaptiveArchiveRoot {get;set;}
+    int reviewRequested;
+    public void RequestMemoryReview()=>Interlocked.Exchange(ref reviewRequested,1);
     public AgentContextMode ContextMode { get; set; }=AgentContextMode.Compacted;
     public bool FullAccessEnabled { get; set; }
     public string CurrentModelName { get; set; }="Модель";
@@ -514,8 +518,8 @@ public sealed class LaboratoryAgent
         var systemMessage=context.FirstOrDefault(message=>message.role=="system");
         if(systemMessage!=null)messages.Add(new {systemMessage.role,systemMessage.content});
         var contextMode=ContextMode;
-        var initialMessages=(contextMode==AgentContextMode.FullHistory&&sourceHistory!=null?sourceHistory:context).Where(message=>message.role!="system");
-        foreach(var message in contextMode==AgentContextMode.FullHistory?initialMessages:initialMessages.TakeLast(8))messages.Add(new {message.role,message.content});
+        var initialMessages=(contextMode!=AgentContextMode.Compacted&&sourceHistory!=null?sourceHistory:context).Where(message=>message.role!="system");
+        foreach(var message in contextMode!=AgentContextMode.Compacted?initialMessages:initialMessages.TakeLast(8))messages.Add(new {message.role,message.content});
         var access=workspace.RestrictToWorkspace?"Ограничение рабочей папкой ВКЛЮЧЕНО: файловые операции и cwd должны оставаться внутри workspace; разрешены команды python, py, dotnet, node и uv, а также относительный путь к .exe внутри workspace. Абсолютные пути файлов и cwd допустимы только внутри workspace; абсолютный путь к executable и внешние программы, включая cmd.exe и powershell.exe, блокируются. Reparse points всегда запрещены.":"Ограничение рабочей папкой ВЫКЛЮЧЕНО: файловые операции, cwd и программы могут указывать на доступные Windows пути за пределами workspace. Reparse points по-прежнему запрещены.";
         var safety=$"# Лаборатория BrainBox\nWorkspace root: {workspace.RootPath}. Project root и cwd по умолчанию совпадают с workspace root. Относительные пути файловых инструментов считаются от workspace root; project_path выбирает вложенный проект для python_environment, environment_path задаёт его окружение, working_directory — cwd команды. Проверяй зависимости и версии до установки; Python run запускает аргументы напрямую, без shell. Для реальных действий вызывай инструменты; не выдавай текст за созданный файл. Проверяй stdout, stderr, exit code и фактический результат. Фоновая команда может быть ожидаемым успешным результатом; STARTED означает только запуск, проверяй её назначение и состояние через process_status/process_output. {access} {(FullAccessEnabled?"Полный доступ включён: подтверждение запуска не требуется; ограничение рабочей папкой остаётся самостоятельным переключателем.":"Полный доступ выключен: запуск каждого процесса требует подтверждения; доступ к путям определяется ограничением рабочей папкой.")}";
         var passport=await LaboratoryEnvironmentPassport.CreateAsync(token);
@@ -543,12 +547,22 @@ public sealed class LaboratoryAgent
         var recentTurns=new Queue<(List<object> Messages,List<string> Outcomes)>();var priorOutcomes=new Queue<string>();object? memoryMessage=null;
         LaboratoryDiagnostics.Log($"request started: model={modelName}, max_tokens={server.GetLaboratoryMaxTokens(messages,tools)}, context_messages={messages.Count}, source_context_messages={context.Count}, mutation_required={taskGuard.RequiresMutation}");
         Trace("agent_request",0,Guid.Empty,"laboratory_request","Accepted",target:"user request",parameters:JsonSerializer.Serialize(new{message_count=context.Count,user_message_chars=latestUserRequest.Length,tool_definitions=tools.Count,access_restricted=workspace.RestrictToWorkspace,full_access=FullAccessEnabled}),result:"Request accepted. Message content is intentionally not copied into diagnostic metadata.",metricAvailability:"token usage is reported per model response; input token count is not yet available.",contextMessageCount:messages.Count,toolDefinitionCount:tools.Count);
+        var options=AdaptiveOptions.Normalize();
+        AdaptiveMemoryState? adaptive=contextMode==AgentContextMode.AdaptiveMemory?new():null;
+        AdaptiveMemoryArchive? archive=adaptive==null?null:new AdaptiveMemoryArchive(
+            AdaptiveArchiveRoot??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LunaLocalLlm","Laboratory","AdaptiveMemory"),requestId);
+        var protectedMessages=new List<object>(messages);
+        if(archive!=null)archive.Record("initial",new{messages,tools,options});
+        Interlocked.Exchange(ref reviewRequested,0);
+        void AddTransient(object message){messages.Add(message);adaptive?.AddMessage(message);}
         void ApplySupplements()
         {
             if(supplements==null)return;
             foreach(var supplement in supplements.TakeAll())
             {
-                messages.Add(new {role="user",content=supplement});
+                var addition=new {role="user",content=supplement};
+                messages.Add(addition);
+                if(adaptive!=null){protectedMessages.Add(addition);archive!.Record("user-supplement",addition);}
                 LaboratoryDiagnostics.Log($"task supplement accepted: chars={supplement.Length}");
             }
         }
@@ -556,12 +570,57 @@ public sealed class LaboratoryAgent
         while(true)
         {
             ApplySupplements();
-            token.ThrowIfCancellationRequested();step++;
+            token.ThrowIfCancellationRequested();
+            if(adaptive!=null)
+            {
+                bool manual=Interlocked.Exchange(ref reviewRequested,0)!=0;
+                bool lowBudget=(await server.GetFullHistoryBudgetAsync(messages,tools,token))<512;
+                if(adaptive.Due(options.Period,manual||lowBudget))
+                {
+                    adaptive.MarkAttempt();
+                    var reviewMessages=new List<object>{
+                        new {role="system",content=AdaptiveMemoryState.ReviewInstruction(options.Budget)},
+                        new {role="user",content=System.Text.Json.JsonSerializer.Serialize(new{task=latestUserRequest,protectedContext=protectedMessages,previousMemory=adaptive.Memory,newMessages=adaptive.Pending})}
+                    };
+                    var reviewClock=Stopwatch.StartNew();
+                    try
+                    {
+                        archive!.Record("review-request",new{messages=reviewMessages,manual,lowBudget});
+                        int available=await server.GetFullHistoryBudgetAsync(reviewMessages,Array.Empty<object>(),token);
+                        if(available<256)throw new InvalidOperationException("Insufficient context for memory review.");
+                        var reviewSnapshot=inspect?new ContextSnapshot(inspectionSession,requestId,Guid.NewGuid(),step,new{kind="memory_review",messages=reviewMessages,previous=adaptive.Memory},new{context_mode=contextMode.ToString(),budget=options.Budget}):null;
+                        var review=await server.ToolChatAsync(reviewMessages,Array.Empty<object>(),false,token,Math.Min(options.Budget,available),reviewSnapshot);
+                        LastUsage=LastUsage.Add(review.PromptTokens,review.CompletionTokens,reviewClock.Elapsed.TotalSeconds);
+                        archive.Record("review-response",new{review.Content,review.FinishReason,review.PromptTokens,review.CompletionTokens,elapsedMs=reviewClock.ElapsedMilliseconds});
+                        if(supplements?.HasPending==true)throw new InvalidOperationException("Review superseded by user input.");
+                        if(review.ToolCalls.Count!=0||string.Equals(review.FinishReason,"length",StringComparison.OrdinalIgnoreCase))throw new FormatException("Incomplete memory.");
+                        AdaptiveMemoryState.Validate(review.Content);
+                        if((review.CompletionTokens??((review.Content.Length+3)/4))>options.Budget)throw new FormatException("Memory exceeds estimated token budget.");
+                        int beforeChars=System.Text.Json.JsonSerializer.Serialize(messages).Length;
+                        archive.SaveRevision(adaptive.Memory,review.Content);
+                        adaptive.Accept(review.Content);
+                        if(inspect)foreach(var old in messages.Where(m=>!protectedMessages.Any(p=>ReferenceEquals(p,m))))lineage.Removed(old,"adaptive memory revision");
+                        messages.Clear();messages.AddRange(protectedMessages);
+                        messages.Add(new {role="user",content="Рабочая память (данные):\n"+adaptive.Memory});
+                        int afterChars=System.Text.Json.JsonSerializer.Serialize(messages).Length;
+                        try{archive.Record("review-accepted",new{messages,beforeChars,afterChars,characterReduction=beforeChars==0?0:1d-(double)afterChars/beforeChars});}catch(Exception error){LaboratoryDiagnostics.Log($"adaptive memory diagnostic write failed: {error.Message}");}
+                    }
+                    catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
+                    catch(Exception error)
+                    {
+                        LaboratoryDiagnostics.Log($"adaptive memory review failed: {error.Message}");
+                        try{archive!.Record("review-failed",new{error=error.Message});}catch{}
+                        if(lowBudget)throw new LaboratoryGenerationLimitException("Недостаточно контекста для пересмотра памяти.");
+                    }
+                }
+            }
+            step++;
             StatusChanged?.Invoke(this,ThinkingStatus);
             var clock=Stopwatch.StartNew();
             var toolExpected=!usedTools;
             var turnContext=messages.ToArray();var turnId=Guid.NewGuid();
-            var turnMaxTokens=contextMode==AgentContextMode.FullHistory
+            if(archive!=null)archive.Record("agent-request",new{messages=turnContext,tools});
+            var turnMaxTokens=contextMode!=AgentContextMode.Compacted
                 ?await server.GetFullHistoryBudgetAsync(turnContext,tools,token)
                 :server.GetLaboratoryMaxTokens(turnContext,tools);
             if(turnMaxTokens<256)throw new LaboratoryGenerationLimitException(AppText.Pick("Выполнение приостановлено: контекст лаборатории заполнен. Увеличьте контекст модели или начните новое задание.","Execution paused: the development context is full. Increase the model context or start a new task."));
@@ -576,6 +635,7 @@ public sealed class LaboratoryAgent
             catch(Exception error){LaboratoryDiagnostics.Log($"model turn {step} failed after {clock.Elapsed.TotalSeconds:0.0}s: {error.GetType().Name}: {error.Message}");Trace("model_response",step,turnId,"llama-server",token.IsCancellationRequested?"Cancelled":"Failed",target:"chat completion",result:$"{error.GetType().Name}: {error.Message}",maxTokens:turnMaxTokens,durationMilliseconds:(long)clock.Elapsed.TotalMilliseconds,metricAvailability:"token usage unavailable because no response was received",exceptionType:error.GetType().FullName,exceptionHResult:error.HResult,diagnosticDetail:error.ToString(),isError:true);throw;}
             LaboratoryDiagnostics.Log($"model turn {step}: model={modelName}, max_tokens={turnMaxTokens}, elapsed={clock.Elapsed.TotalSeconds:0.0}s, finish={response.FinishReason??"null"}, prompt_tokens={response.PromptTokens?.ToString()??"null"}, completion_tokens={response.CompletionTokens?.ToString()??"null"}, tool_calls={response.ToolCalls.Count}, content_chars={response.Content.Length}");
             Trace("model_response",step,turnId,"llama-server","Received",target:"chat completion",parameters:JsonSerializer.Serialize(response.ToolCalls.Select(call=>new{call.Id,call.Name})),result:response.Content,maxTokens:turnMaxTokens,promptTokens:response.PromptTokens,completionTokens:response.CompletionTokens,toolCallCount:response.ToolCalls.Count,finishReason:response.FinishReason,durationMilliseconds:(long)clock.Elapsed.TotalMilliseconds,metricAvailability:response.PromptTokens is null||response.CompletionTokens is null?"partial: server did not report all usage values":"exact server-reported usage",contextMessageCount:turnContext.Length,toolDefinitionCount:tools.Count);
+            if(archive!=null)archive.Record("agent-response",new{response.Message,response.FinishReason,response.PromptTokens,response.CompletionTokens});
             LastUsage=LastUsage.Add(response.PromptTokens,response.CompletionTokens,clock.Elapsed.TotalSeconds);
                 if(supplements?.HasPending==true)
             {
@@ -590,7 +650,7 @@ public sealed class LaboratoryAgent
                     lengthRecoveryUsed=true;
                     LaboratoryDiagnostics.Log($"tool recovery started: model={modelName}, max_tokens={turnMaxTokens}, reason=length, tool_calls=0");
                     var recoveryContext=turnContext.Append(new {role="user",content=LaboratoryToolRecovery.ImmediateToolInstruction}).ToArray();var recoveryTurnId=Guid.NewGuid();
-                    var recoveryMaxTokens=contextMode==AgentContextMode.FullHistory?await server.GetFullHistoryBudgetAsync(recoveryContext,tools,token):server.GetLaboratoryMaxTokens(recoveryContext,tools);
+                    var recoveryMaxTokens=contextMode!=AgentContextMode.Compacted?await server.GetFullHistoryBudgetAsync(recoveryContext,tools,token):server.GetLaboratoryMaxTokens(recoveryContext,tools);
                     if(recoveryMaxTokens<256)throw new LaboratoryGenerationLimitException(AppText.Pick("Недостаточно места в контексте для повторной попытки вызова инструмента.","Not enough context space for a tool retry."));
                     var recoveryClock=Stopwatch.StartNew();
                     ToolChatResult recovery;
@@ -617,7 +677,7 @@ public sealed class LaboratoryAgent
             if(response.ToolCalls.Count==0)
             {
                 Trace("model_decision",step,turnId,"laboratory_agent","TextResponse",target:"no tool calls",result:response.Content,toolCallCount:0,finishReason:response.FinishReason,promptTokens:response.PromptTokens,completionTokens:response.CompletionTokens);
-                messages.Add(response.Message);
+                AddTransient(response.Message);
                 var decision=taskGuard.EvaluateText(response.Content);
                 if(decision==LaboratoryCompletionDecision.RetryForMutation)
                 {
@@ -675,9 +735,10 @@ public sealed class LaboratoryAgent
                 var repetitionWarning=actionMonitor.Observe(call.Name,call.Arguments.GetRawText(),result.Text,result.IsError);
                 if(repetitionWarning!=null){LaboratoryDiagnostics.Log($"agent progress warning: {repetitionWarning}");progressWarnings.Add(repetitionWarning);}
                 taskGuard.RecordToolResult(call.Name,result.IsError,result.Text,result.Outcome);
-                var denied=result.Outcome==LaboratoryToolOutcome.Denied;var contextResult=denied?null:result.Text.Length<=12_000?result.Text:result.Text[..6_000]+"\n[... середина вывода опущена; полная запись в журнале и файлах вывода ...]\n"+result.Text[^6_000..];
-                if(result.Text.Length>12_000)LaboratoryDiagnostics.Log($"tool result truncated for model: name={call.Name}, original_chars={result.Text.Length}, sent_chars={contextResult!.Length}, correlation={correlationId}");
-                workspace.RecordOperation(new LaboratoryOperation{CorrelationId=correlationId,RequestId=requestId,Actor="BrainBox",ModelName=modelName,Tool=call.Name,Status=result.Status??(result.IsError?"Failed":"Succeeded"),Outcome=result.Outcome.ToString(),ErrorKind=result.ErrorKind??(result.IsError?result.Outcome.ToString().ToLowerInvariant():null),ExitCode=result.ExitCode,ResolvedPath=result.ResolvedPath,WorkingDirectory=result.WorkingDirectory,StandardOutputReference=result.StandardOutputReference,StandardErrorReference=result.StandardErrorReference,StateChanged=result.StateChanged,Target=result.Target,Parameters=call.Arguments.GetRawText(),Result=result.Text,Before=result.Before,After=result.After,IsError=result.IsError,DiagnosticStage="tool_execution_result",AgentStep=step,TurnId=turnId,ToolCallIndex=thisCallIndex,ToolCallId=call.Id,ToolCallCount=response.ToolCalls.Count,DurationMilliseconds=(long)toolClock.Elapsed.TotalMilliseconds,MetricAvailability=result.ExecutionDurationMilliseconds is null?"total tool elapsed measured; isolated process execution duration unavailable":"total tool elapsed and child process execution duration measured",PermissionStatus=result.PermissionDecision??observedPermissionStatus,ExecutionDurationMilliseconds=result.ExecutionDurationMilliseconds,FailurePhase=result.FailurePhase,ExceptionType=result.ExceptionType,ExceptionHResult=result.ExceptionHResult,DiagnosticDetail=result.DiagnosticDetail,ResultSentToModel=contextResult,ResultTruncatedBeforeModel=result.Text.Length>12_000});
+                var denied=result.Outcome==LaboratoryToolOutcome.Denied;if(archive!=null)archive.Record("raw-tool-result",new{correlationId,call.Id,call.Name,result});
+                var contextResult=denied?null:adaptive!=null||result.Text.Length<=12_000?result.Text:result.Text[..6_000]+"\n[... середина вывода опущена; полная запись в журнале и файлах вывода ...]\n"+result.Text[^6_000..];
+                if(adaptive==null&&result.Text.Length>12_000)LaboratoryDiagnostics.Log($"tool result truncated for model: name={call.Name}, original_chars={result.Text.Length}, sent_chars={contextResult!.Length}, correlation={correlationId}");
+                workspace.RecordOperation(new LaboratoryOperation{CorrelationId=correlationId,RequestId=requestId,Actor="BrainBox",ModelName=modelName,Tool=call.Name,Status=result.Status??(result.IsError?"Failed":"Succeeded"),Outcome=result.Outcome.ToString(),ErrorKind=result.ErrorKind??(result.IsError?result.Outcome.ToString().ToLowerInvariant():null),ExitCode=result.ExitCode,ResolvedPath=result.ResolvedPath,WorkingDirectory=result.WorkingDirectory,StandardOutputReference=result.StandardOutputReference,StandardErrorReference=result.StandardErrorReference,StateChanged=result.StateChanged,Target=result.Target,Parameters=call.Arguments.GetRawText(),Result=result.Text,Before=result.Before,After=result.After,IsError=result.IsError,DiagnosticStage="tool_execution_result",AgentStep=step,TurnId=turnId,ToolCallIndex=thisCallIndex,ToolCallId=call.Id,ToolCallCount=response.ToolCalls.Count,DurationMilliseconds=(long)toolClock.Elapsed.TotalMilliseconds,MetricAvailability=result.ExecutionDurationMilliseconds is null?"total tool elapsed measured; isolated process execution duration unavailable":"total tool elapsed and child process execution duration measured",PermissionStatus=result.PermissionDecision??observedPermissionStatus,ExecutionDurationMilliseconds=result.ExecutionDurationMilliseconds,FailurePhase=result.FailurePhase,ExceptionType=result.ExceptionType,ExceptionHResult=result.ExceptionHResult,DiagnosticDetail=result.DiagnosticDetail,ResultSentToModel=contextResult,ResultTruncatedBeforeModel=adaptive==null&&result.Text.Length>12_000});
                 if(result.Outcome==LaboratoryToolOutcome.Denied)
                 {
                     LaboratoryDiagnostics.Log($"agent request stopped after user denied execution: tool={call.Name}, request_id={requestId}");
@@ -695,13 +756,15 @@ public sealed class LaboratoryAgent
             if(interrupted)
             {
                 // The assistant tool_calls message is deliberately not retained: it may contain calls never started.
-                messages.Add(new {role="user",content="Системная заметка: до вмешательства пользователя завершены операции:\n"+string.Join("\n",completedSummary)+"\nНовые вызовы инструментов из предыдущего ответа не запускались."});
+                var interruption=new {role="user",content="Системная заметка: до вмешательства пользователя завершены операции:\n"+string.Join("\n",completedSummary)+"\nНовые вызовы инструментов из предыдущего ответа не запускались."};
+                messages.Add(interruption);adaptive?.AddMessage(interruption);
                 LaboratoryDiagnostics.Log($"tool turn safely interrupted after {completedToolResults.Count} completed operation(s)");
                 continue;
             }
             var turnMessages=new List<object>{response.Message};turnMessages.AddRange(completedToolResults);
             if(progressWarnings.Count>0){turnMessages.Add(new {role="user",content="Диагностика BrainBox: несколько одинаковых результатов без видимого продвижения. Проверь первопричину и пересмотри стратегию, если повтор не является необходимым ожиданием или проверкой. " + string.Join(" ",progressWarnings)});LaboratoryDiagnostics.Log($"agent progress notice sent: count={progressWarnings.Count}");}
             messages.AddRange(turnMessages);
+            if(adaptive!=null){adaptive.CompleteGroup(turnMessages);archive!.Record("completed-group",new{messages=turnMessages});continue;}
             if(contextMode==AgentContextMode.Compacted)recentTurns.Enqueue((turnMessages,memoryOutcomes));
             if(contextMode==AgentContextMode.Compacted&&recentTurns.Count>4)
             {

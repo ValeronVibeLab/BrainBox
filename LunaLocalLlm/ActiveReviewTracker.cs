@@ -29,7 +29,7 @@ public sealed class ActiveReviewTracker(ActiveReviewOptions options)
     public const string Instruction="""
         Перед продолжением основной задачи проанализируй последние рабочие операции.
 
-        Используй `history_search`, чтобы восстановить сведения о выполненных действиях и их результатах.
+        Используй `history_search` с recent=true и limit=5, чтобы получить последние пять рабочих операций и их результаты.
 
         Сопоставь полученные сведения с содержимым своей записной книжки.
 

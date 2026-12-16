@@ -6,6 +6,8 @@ namespace LunaLocalLlm;
 
 public sealed class ActiveMemorySession
 {
+    sealed record Operation(int Number,string Tool,JsonElement Arguments,string Result);
+    readonly List<Operation> operations=[];
     readonly List<string> history=[];
     readonly Dictionary<string,string> notebook=new(StringComparer.Ordinal);
     readonly string directory;
@@ -20,6 +22,14 @@ public sealed class ActiveMemorySession
         string entry=JsonSerializer.Serialize(new{sequence=history.Count+1,kind,data},JsonOptions);
         File.AppendAllText(Path.Combine(directory,"history.jsonl"),entry+Environment.NewLine,new UTF8Encoding(false));
         history.Add(entry);
+        if(kind=="tool-result")
+        {
+            var item=JsonSerializer.SerializeToElement(data);
+            string? tool=item.GetProperty("Name").GetString();
+            if(tool!=null&&!Handles(tool))
+                operations.Add(new(operations.Count+1,tool,item.GetProperty("arguments").Clone(),
+                    item.GetProperty("result").GetProperty("Text").GetString()??string.Empty));
+        }
     }
     public string Notebook()=>JsonSerializer.Serialize(notebook,JsonOptions);
     public string Execute(string name,JsonElement args)
@@ -48,26 +58,35 @@ public sealed class ActiveMemorySession
         if(name=="history_search")
         {
             string? query=Value("query");
-            if(string.IsNullOrWhiteSpace(query))return "ERROR: query must not be empty";
-            if(query.Length>1000)return "ERROR: query is too long";
             int Number(string key,int fallback,int min,int max)=>args.TryGetProperty(key,out var v)&&v.TryGetInt32(out int n)?Math.Clamp(n,min,max):fallback;
-            int neighbors=Number("neighbors",1,0,3),limit=Number("limit",5,1,20);
-            var matches=new List<object>();var seen=new HashSet<int>();int chars=0;
-            for(int i=history.Count-1;i>=0&&matches.Count<limit;i--)
+            bool recent=args.TryGetProperty("recent",out var flag)&&flag.ValueKind==JsonValueKind.True;
+            int limit=Number("limit",5,1,20),neighbors=Number("neighbors",1,0,3);
+            if(!recent&&string.IsNullOrWhiteSpace(query))return "ERROR: provide query or recent=true";
+            if(query?.Length>1000)return "ERROR: query is too long";
+            IEnumerable<Operation> selected;
+            if(recent)selected=operations.TakeLast(limit).Reverse();
+            else
             {
-                if(history[i].Contains("\"kind\":\"agent-request\"",StringComparison.Ordinal)||!history[i].Contains(query,StringComparison.OrdinalIgnoreCase))continue;
-                var group=new List<object>();
-                for(int j=Math.Max(0,i-neighbors);j<=Math.Min(history.Count-1,i+neighbors);j++)
-                {
-                    if(!seen.Add(j))continue;
-                    string value=history[j];int remaining=12000-chars;if(remaining<=0)break;
-                    if(value.Length>remaining)value=value[..remaining]+" [truncated]";
-                    chars+=value.Length;group.Add(new{sequence=j+1,entry=value});
-                }
-                if(group.Count>0)matches.Add(new{match=i+1,neighbors=group});
-                if(chars>=12000)break;
+                var matches=operations.Where(op=>op.Tool.Contains(query!,StringComparison.OrdinalIgnoreCase)
+                    ||JsonSerializer.Serialize(op.Arguments,JsonOptions).Contains(query!,StringComparison.OrdinalIgnoreCase)
+                    ||op.Result.Contains(query!,StringComparison.OrdinalIgnoreCase)).Reverse().Take(limit).ToArray();
+                var numbers=new HashSet<int>();
+                foreach(var match in matches)
+                    for(int n=Math.Max(1,match.Number-neighbors);n<=Math.Min(operations.Count,match.Number+neighbors);n++)numbers.Add(n);
+                var matchNumbers=matches.Select(op=>op.Number).ToHashSet();
+                selected=operations.Where(op=>matchNumbers.Contains(op.Number)).Reverse()
+                    .Concat(operations.Where(op=>numbers.Contains(op.Number)&&!matchNumbers.Contains(op.Number)).Reverse()).Take(20);
             }
-            return JsonSerializer.Serialize(new{query,matches});
+            var selectedOperations=selected.ToArray();
+            int perResult=Math.Max(1,12000/Math.Max(1,selectedOperations.Length));
+            var output=new List<object>();
+            foreach(var op in selectedOperations)
+            {
+                string result=op.Result;
+                if(result.Length>perResult)result=result[..perResult]+" [truncated]";
+                output.Add(new{number=op.Number,tool=op.Tool,arguments=op.Arguments,result});
+            }
+            return JsonSerializer.Serialize(output,JsonOptions);
         }
         return "ERROR: unknown memory tool";
     }
@@ -76,7 +95,7 @@ public sealed class ActiveMemorySession
     {
         static object Tool(string name,string description,object parameters)=>new{type="function",function=new{name,description,parameters}};
         return new object[]{
-            Tool("history_search","Текстовый поиск по полной истории текущей задачи. Возвращает совпадения и соседние записи.",new{type="object",properties=new{query=new{type="string"},neighbors=new{type="integer"},limit=new{type="integer"}},required=new[]{"query"},additionalProperties=false}),
+            Tool("history_search","Возвращает рабочие операции с номером, инструментом, аргументами и результатом. recent=true получает последние операции (по умолчанию 5); иначе укажи query для текстового поиска. Инструменты памяти исключены.",new{type="object",properties=new{query=new{type="string"},recent=new{type="boolean"},neighbors=new{type="integer"},limit=new{type="integer"}},additionalProperties=false}),
             Tool("memory_read","Читает записную книжку или запись по id.",new{type="object",properties=new{id=new{type="string"}},additionalProperties=false}),
             Tool("memory_write","Добавляет запись или заменяет текст записи с указанным id. Другие записи сохраняются.",new{type="object",properties=new{id=new{type="string"},text=new{type="string"}},required=new[]{"text"},additionalProperties=false})
         };

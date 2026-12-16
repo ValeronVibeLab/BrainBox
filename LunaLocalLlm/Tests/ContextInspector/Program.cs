@@ -68,7 +68,8 @@ try
 
     var activeStore=new ActiveMemorySession(Path.Combine(root,"active-store"),Guid.NewGuid());
     activeStore.Record("message",new{role="user",content="Подтверждённый факт"});
-    activeStore.Record("tool-result",new{error="Ошибка проверки"});
+    activeStore.Record("initial-context",new{messages="SYSTEM SECRET",tools="TOOL DEFINITIONS"});
+    activeStore.Record("tool-result",new{Name="read_file",arguments=new{path="Подтверждённый.txt"},result=new{Text="Ошибка проверки"}});
     string Execute(string name,object args)
     {
         using var json=JsonDocument.Parse(JsonSerializer.Serialize(args));
@@ -84,7 +85,13 @@ try
     if(!Execute("memory_read",new{id=secondId}).Contains("text")||!activeStore.Notebook().Contains("Второй факт")||!activeStore.Notebook().Contains("Исправленный факт"))throw new Exception("Independent edit failed");
     if(!Execute("memory_write",new{id="missing",text="bad"}).StartsWith("ERROR"))throw new Exception("Unknown id accepted");
     using var found=JsonDocument.Parse(Execute("history_search",new{query="Подтверждённый",neighbors=1,limit=1}));
-    if(found.RootElement.GetProperty("matches").GetArrayLength()!=1)throw new Exception("Unicode search failed");
+    if(found.RootElement.GetArrayLength()!=1)throw new Exception("Unicode search failed");
+    var operation=found.RootElement[0];
+    if(operation.EnumerateObject().Count()!=4||operation.GetProperty("tool").GetString()!="read_file"||operation.GetProperty("result").GetString()!="Ошибка проверки")throw new Exception("Invalid operation projection");
+    for(int i=0;i<6;i++)activeStore.Record("tool-result",new{Name="list_files",arguments=new{index=i},result=new{Text="result "+i}});
+    activeStore.Record("tool-result",new{Name="memory_read",arguments=new{},result=new{Text="private memory"}});
+    using var recent=JsonDocument.Parse(Execute("history_search",new{recent=true,limit=5}));
+    if(recent.RootElement.GetArrayLength()!=5||recent.RootElement[0].GetProperty("number").GetInt32()!=7||recent.RootElement.GetRawText().Contains("SYSTEM SECRET")||recent.RootElement.GetRawText().Contains("TOOL DEFINITIONS"))throw new Exception("Recent operations projection failed");
     if(!File.ReadAllText(Path.Combine(activeStore.DirectoryPath,"history.jsonl")).Contains("Ошибка проверки"))throw new Exception("History lost");
     using var activeHandler=new AdaptiveScript(false);
     using var activeHttp=new HttpClient(activeHandler){BaseAddress=new Uri("http://localhost")};

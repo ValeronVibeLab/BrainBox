@@ -40,6 +40,12 @@ public sealed record LaboratoryExecutionContext(
 /// <summary>Canonical path policy used by file and process execution.</summary>
 public static class LaboratoryPathResolver
 {
+    public static string DescribeDirectoryFailure(string input,string baseDirectory,Exception error)
+    {
+        string resolved;
+        try{resolved=Path.GetFullPath(Path.IsPathRooted(input)?input:Path.Combine(baseDirectory,input));}catch{resolved="unavailable";}
+        return $"ERROR: working_directory could not be resolved. argument={input}; base={baseDirectory}; resolved={resolved}; reason={error.Message}. Use an existing workspace-relative directory (or an allowed absolute path); use '.' for the workspace root.";
+    }
     public static string Resolve(string input,string baseDirectory,string workspaceRoot,bool restrictToWorkspace,bool allowWorkspaceRoot=false)
     {
         if(string.IsNullOrWhiteSpace(input))throw new InvalidOperationException("path is required");
@@ -108,6 +114,12 @@ public sealed record LaboratoryToolResult(string Text,string Target,string? Befo
     public string? StandardErrorReference { get; init; }
     public string? ErrorKind { get; init; }
     public bool? StateChanged { get; init; }
+    public long? ExecutionDurationMilliseconds { get; init; }
+    public string? PermissionDecision { get; init; }
+    public string? FailurePhase { get; init; }
+    public string? ExceptionType { get; init; }
+    public int? ExceptionHResult { get; init; }
+    public string? DiagnosticDetail { get; init; }
     public LaboratoryToolOutcome Outcome => ExplicitOutcome ?? DeriveOutcome();
 
     LaboratoryToolOutcome DeriveOutcome()

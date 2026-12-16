@@ -88,6 +88,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
         var actor=(operation.Actor=="Модель"||operation.Actor=="Model")?AppText.DefaultModelLabel:operation.Actor;
         var text=new StringBuilder()
             .AppendLine($"#{operation.Sequence} | {operation.Time:dd.MM.yyyy HH:mm:ss}")
+            .AppendLine($"Diagnostic stage: {operation.DiagnosticStage??"tool operation"}; agent step: {operation.AgentStep}; turn: {(operation.TurnId==Guid.Empty?"n/a":operation.TurnId)}")
             .AppendLine($"{AppText.Pick("Исполнитель","Actor")}: {actor}")
             .AppendLine($"{AppText.Pick("Модель","Model")}: {operation.ModelName}")
             .AppendLine($"{AppText.Pick("Статус","Status")}: {operation.Status}")
@@ -98,11 +99,21 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
             .AppendLine().AppendLine(AppText.Pick("Параметры:","Parameters:")).AppendLine(operation.Parameters)
             .AppendLine().AppendLine(AppText.Pick("Результат:","Result:")).AppendLine(operation.Result);
         if(operation.ExitCode is not null)text.AppendLine().AppendLine($"Exit code: {operation.ExitCode}");
+        if(operation.ToolCallIndex is not null)text.AppendLine($"Tool call: {operation.ToolCallIndex}; id: {operation.ToolCallId??"n/a"}; calls in response: {operation.ToolCallCount?.ToString()??"n/a"}");
+        if(operation.FinishReason is not null)text.AppendLine($"Finish reason: {operation.FinishReason}");
+        if(operation.MaxTokens is not null)text.AppendLine($"Generation max tokens: {operation.MaxTokens}; prompt tokens: {operation.PromptTokens?.ToString()??"unavailable"}; completion tokens: {operation.CompletionTokens?.ToString()??"unavailable"}");
+        if(operation.DurationMilliseconds is not null)text.AppendLine($"Duration: {operation.DurationMilliseconds} ms ({operation.MetricAvailability??"measured"})");
+        if(operation.ExecutionDurationMilliseconds is not null)text.AppendLine($"Child process duration: {operation.ExecutionDurationMilliseconds} ms");
+        if(operation.ValidationStatus is not null)text.AppendLine($"Validation: {operation.ValidationStatus}");
+        if(operation.PermissionStatus is not null)text.AppendLine($"Permission: {operation.PermissionStatus}");
+        if(operation.FailurePhase is not null)text.AppendLine($"Failure phase: {operation.FailurePhase}");
         if(operation.ErrorKind is not null)text.AppendLine($"Error kind: {operation.ErrorKind}");
         if(operation.ResolvedPath is not null)text.AppendLine($"{AppText.Pick("Разрешённый путь","Resolved path")}: {operation.ResolvedPath}");
         if(operation.WorkingDirectory is not null)text.AppendLine($"Working directory: {operation.WorkingDirectory}");
         if(operation.StandardOutputReference is not null)text.AppendLine($"STDOUT file: {operation.StandardOutputReference}");
         if(operation.StandardErrorReference is not null)text.AppendLine($"STDERR file: {operation.StandardErrorReference}");
+        if(operation.DiagnosticDetail is not null)text.AppendLine().AppendLine("Diagnostic detail:").AppendLine(operation.DiagnosticDetail);
+        if(operation.ResultSentToModel is not null)text.AppendLine().AppendLine($"Result sent to model{(operation.ResultTruncatedBeforeModel==true?" (truncated)":"")}:").AppendLine(operation.ResultSentToModel);
         if(operation.Before!=null)text.AppendLine().AppendLine(AppText.Pick("До:","Before:")).AppendLine(operation.Before);
         if(operation.After!=null)text.AppendLine().AppendLine(AppText.Pick("После:","After:")).AppendLine(operation.After);
         return text.ToString();

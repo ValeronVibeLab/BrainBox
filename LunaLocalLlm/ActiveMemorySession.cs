@@ -12,16 +12,17 @@ public sealed class ActiveMemorySession
     readonly List<string> history=[];
     readonly Dictionary<string,string> notebook=new(StringComparer.Ordinal);
     readonly string directory;
+    readonly bool persist;
     static readonly JsonSerializerOptions JsonOptions=new(){Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
     public string DirectoryPath=>directory;
-    public ActiveMemorySession(string root,Guid id)
+    public ActiveMemorySession(string root,Guid id,bool persist=true)
     {
-        directory=Path.Combine(root,id.ToString("N"));Directory.CreateDirectory(directory);
+        this.persist=persist;directory=Path.Combine(root,id.ToString("N"));if(persist)Directory.CreateDirectory(directory);
     }
     public void Record(string kind,object data)
     {
         string entry=JsonSerializer.Serialize(new{sequence=history.Count+1,kind,data},JsonOptions);
-        File.AppendAllText(Path.Combine(directory,"history.jsonl"),entry+Environment.NewLine,new UTF8Encoding(false));
+        if(persist)File.AppendAllText(Path.Combine(directory,"history.jsonl"),entry+Environment.NewLine,new UTF8Encoding(false));
         history.Add(entry);
         if(kind=="tool-result")
         {

@@ -17,6 +17,13 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public event Action<bool>? WorkspaceRestrictionChanged;
     public event Action? StopTaskRequested;
 
+    public event Action<MemoryModuleOptions>? MemoryModulesChanged;
+    public MemoryModuleOptions MemoryModules {get;set;}=new();
+    void MemoryModules_Click(object sender,RoutedEventArgs e)
+    {
+        var dialog=new MemoryModulesWindow(MemoryModules){Owner=Window.GetWindow(this)};
+        if(dialog.ShowDialog()==true){MemoryModules=dialog.Options;ContextModeBox.SelectedIndex=6;MemoryModulesChanged?.Invoke(MemoryModules);}
+    }
     public event Action<int>? ReflectiveIntervalChanged;
     void ReflectiveSettings_Click(object sender,RoutedEventArgs e)
     {

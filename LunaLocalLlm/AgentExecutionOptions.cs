@@ -24,9 +24,9 @@ public sealed class AgentExecutionWindow : Window
         var save=new Button{Content="Сохранить",Margin=new Thickness(0,14,0,0),Padding=new Thickness(8,5,8,5)};
         save.Click+=(_,_)=>{
             if(!int.TryParse(iterations.Text,out int i)||i<0||!int.TryParse(seconds.Text,out int s)||s<0||s>86400||!int.TryParse(repeats.Text,out int r)||r!=0&&r<4||!int.TryParse(preparation.Text,out int p)||p<1||p>600)
-            {MessageBox.Show(this,"Проверьте значения лимитов.");return;}
+            {BrainBoxDialog.Show(this,Title,"Проверьте параметры","Проверьте значения лимитов.",BrainBoxDialogKind.Warning);return;}
             Options=new(i,s,r,p);DialogResult=true;
-        };panel.Children.Add(save);
+        };panel.Children.Add(save);BrainBoxAuxiliaryTheme.Apply(this);
     }
 }
 

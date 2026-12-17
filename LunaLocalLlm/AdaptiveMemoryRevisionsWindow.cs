@@ -52,6 +52,6 @@ public sealed class AdaptiveMemoryRevisionsWindow : Window
                 right.Text=doc.RootElement.GetProperty("memory").ToString();
             }catch(Exception error){left.Text=error.Message;right.Clear();}
         };
-        refresh.Click+=(_,_)=>Reload();Reload();
+        refresh.Click+=(_,_)=>Reload();Reload();BrainBoxAuxiliaryTheme.Apply(this,true);
     }
 }

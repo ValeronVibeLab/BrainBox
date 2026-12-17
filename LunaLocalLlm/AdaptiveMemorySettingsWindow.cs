@@ -16,7 +16,7 @@ public sealed class AdaptiveMemorySettingsWindow : Window
     public AdaptiveMemorySettingsWindow(AdaptiveMemoryOptions options)
     {
         Options=options.Normalize();
-        Title="Adaptive Memory";Width=390;Height=260;WindowStartupLocation=WindowStartupLocation.CenterOwner;
+        Title="Adaptive Memory";Width=390;Height=300;WindowStartupLocation=WindowStartupLocation.CenterOwner;
         var panel=new StackPanel{Margin=new Thickness(16)};
         enabled.IsChecked=Options.Enabled;period.Text=Options.Period.ToString();budget.Text=Options.Budget.ToString();
         
@@ -27,10 +27,10 @@ public sealed class AdaptiveMemorySettingsWindow : Window
         var save=new Button{Content="Сохранить",Margin=new Thickness(0,12,0,0),HorizontalAlignment=System.Windows.HorizontalAlignment.Right};
         save.Click+=(_,_)=>{
             if(!int.TryParse(period.Text,out var p)||p<1||p>100||!int.TryParse(budget.Text,out var b)||b<256||b>32768)
-            {System.Windows.MessageBox.Show(this,"Период 1–100, бюджет 256–32768.","Adaptive Memory");return;}
+            {BrainBoxDialog.Show(this,Title,"Проверьте параметры","Период 1–100, бюджет 256–32768.",BrainBoxDialogKind.Warning);return;}
             Options=new(true,p,b);DialogResult=true;
         };
-        panel.Children.Add(save);Content=panel;
+        panel.Children.Add(save);Content=panel;BrainBoxAuxiliaryTheme.Apply(this);
     }
 }
 

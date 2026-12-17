@@ -13,7 +13,7 @@ public sealed class ActiveReviewSettingsWindow : Window
     public ActiveReviewSettingsWindow(ActiveReviewOptions options)
     {
         Options=options.Normalize();
-        Title="Active Memory Review";Width=390;Height=205;WindowStartupLocation=WindowStartupLocation.CenterOwner;
+        Title="Active Memory Review";Width=390;Height=255;WindowStartupLocation=WindowStartupLocation.CenterOwner;
         var panel=new StackPanel{Margin=new Thickness(16)};
         var enabled=new CheckBox{Content="Периодический самоанализ",IsChecked=Options.Enabled};
         var interval=new TextBox{Text=Options.Interval.ToString(),Width=90,HorizontalAlignment=System.Windows.HorizontalAlignment.Left};
@@ -22,9 +22,9 @@ public sealed class ActiveReviewSettingsWindow : Window
         panel.Children.Add(interval);
         var save=new Button{Content="Сохранить",Margin=new Thickness(0,12,0,0),HorizontalAlignment=System.Windows.HorizontalAlignment.Right};
         save.Click+=(_,_)=>{
-            if(!int.TryParse(interval.Text,out int n)||n<1||n>100){System.Windows.MessageBox.Show(this,"Укажите интервал от 1 до 100.");return;}
+            if(!int.TryParse(interval.Text,out int n)||n<1||n>100){BrainBoxDialog.Show(this,Title,"Проверьте интервал","Укажите интервал от 1 до 100.",BrainBoxDialogKind.Warning);return;}
             Options=new(enabled.IsChecked==true,n);DialogResult=true;
         };
-        panel.Children.Add(save);Content=panel;
+        panel.Children.Add(save);Content=panel;BrainBoxAuxiliaryTheme.Apply(this);
     }
 }

@@ -68,34 +68,53 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
         WindowPlacementSettings.AttachAuxiliary(dialog,"adaptive-memory-revisions");
         dialog.Show();
     }
-    public LaboratoryPanel(){InitializeComponent();ApplyLanguage();UpdateLegacyVisibility();}
+    public LaboratoryPanel(){InitializeComponent();ApplyLanguage();}
     void ContextMode_Changed(object sender,SelectionChangedEventArgs e)
-    { if(agent!=null){agent.ContextMode=ContextModeBox.SelectedIndex==6?AgentContextMode.ReflectiveAgent:ContextModeBox.SelectedIndex==5?AgentContextMode.StructuredStateMemory:ContextModeBox.SelectedIndex==4?AgentContextMode.ProjectStateMemory:ContextModeBox.SelectedIndex==3?AgentContextMode.ActiveMemory:ContextModeBox.SelectedIndex==2?AgentContextMode.AdaptiveMemory:ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted;ContextSelectionChanged?.Invoke(agent.ContextMode.ToString(),InspectContext.IsChecked==true);}UpdateLegacyVisibility(); }
-    void UpdateLegacyVisibility()
+    { if(agent!=null){agent.ContextMode=ContextModeBox.SelectedIndex==6?AgentContextMode.ReflectiveAgent:ContextModeBox.SelectedIndex==5?AgentContextMode.StructuredStateMemory:ContextModeBox.SelectedIndex==4?AgentContextMode.ProjectStateMemory:ContextModeBox.SelectedIndex==3?AgentContextMode.ActiveMemory:ContextModeBox.SelectedIndex==2?AgentContextMode.AdaptiveMemory:ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted;ContextSelectionChanged?.Invoke(agent.ContextMode.ToString(),ContextInspector.Enabled);} }
+    void ContextSettings_Click(object sender,RoutedEventArgs e)
     {
-        if(LegacyActiveReviewButton==null)return;
-        bool modular=ContextModeBox.SelectedIndex==6;
-        LegacyActiveReviewButton.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
-        LegacyAdaptiveSettingsButton.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
-        LegacyReviewButton.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
-        LegacyRevisionsButton.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
-        InspectContext.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
-        ClearSnapshotsButton.Visibility=modular?Visibility.Collapsed:Visibility.Visible;
+        if(agent==null)return;
+        bool modular=agent.ContextMode==AgentContextMode.ReflectiveAgent;
+        var dialog=new ContextSettingsWindow(agent.ContextMode,modular?MemoryModules.ContextInspector:ContextInspector.Enabled){Owner=Window.GetWindow(this)};
+        WindowPlacementSettings.AttachAuxiliary(dialog,"context-settings");
+        if(dialog.ShowDialog()!=true)return;
+        if(modular){MemoryModules.ContextInspector=dialog.InspectorEnabled;agent.MemoryModules=MemoryModules;MemoryModulesChanged?.Invoke(MemoryModules);}
+        else ContextInspector.Enabled=dialog.InspectorEnabled;
+        ContextSelectionChanged?.Invoke(agent.ContextMode.ToString(),ContextInspector.Enabled);
+        var args=new RoutedEventArgs();
+        switch(dialog.SelectedAction)
+        {
+            case "adaptive":AdaptiveSettings_Click(this,args);break;
+            case "review":ReviewMemory_Click(this,args);break;
+            case "revisions":Revisions_Click(this,args);break;
+            case "active":ActiveReviewSettings_Click(this,args);break;
+            case "modules":MemoryModules_Click(this,args);break;
+            case "folder":OpenContextFolder_Click(this,args);break;
+            case "clear":ClearInspector_Click(this,args);break;
+            case "limits":ExecutionOptions_Click(this,args);break;
+            case "environment":RefreshEnvironment_Click(this,args);break;
+        }
     }
-    void InspectorChanged(object sender,RoutedEventArgs e)
+    void OpenContextFolder_Click(object sender,RoutedEventArgs e)
     {
-        ContextInspector.Enabled=InspectContext.IsChecked==true;
-        InspectContext.ToolTip=ContextInspector.DirectoryPath;
-        if(agent!=null)ContextSelectionChanged?.Invoke(agent.ContextMode.ToString(),ContextInspector.Enabled);
+        try
+        {
+            System.IO.Directory.CreateDirectory(ContextInspector.DirectoryPath);
+            Process.Start(new ProcessStartInfo("explorer.exe"){UseShellExecute=true,ArgumentList={ContextInspector.DirectoryPath}});
+        }
+        catch(Exception error){BrainBoxDialog.Show(Window.GetWindow(this),"Контекст","Не удалось открыть папку",error.Message,BrainBoxDialogKind.Error);}
     }
     void ClearInspector_Click(object sender,RoutedEventArgs e)
     {
-        try{ContextInspector.Clear();}catch(Exception error){LaboratoryDiagnostics.Log("Context Inspector cleanup failed: "+error.GetType().Name);}
+        if(!BrainBoxDialog.Confirm(Window.GetWindow(this),"Context Inspector","Очистить снимки?","Сохранённые запросы и ответы будут удалены.","Очистить","Отмена"))return;
+        try{ContextInspector.Clear();}catch(Exception error){BrainBoxDialog.Show(Window.GetWindow(this),"Context Inspector","Не удалось очистить снимки",error.Message,BrainBoxDialogKind.Error);}
     }
     public void ApplyLanguage()
     {
         ContextModeLabel.Text=AppText.Pick("Контекст","Context");
-        ClearSnapshotsButton.Content=AppText.Pick("Очистить снимки","Clear snapshots");
+        ContextSettingsButton.Content=AppText.Pick("Параметры","Settings");
+        OpenContextFolderButton.Content=AppText.Pick("Папка","Folder");
+        OpenContextFolderButton.ToolTip=AppText.Pick("Открыть папку Context Inspector","Open Context Inspector folder");
         DevelopmentTitle.Text=AppText.Pick("Разработка","Development");
         WorkspaceLabel.Text=AppText.Pick("Рабочая папка","Workspace folder");
         ChooseWorkspaceButton.Content=AppText.Pick("Обзор…","Browse…");
@@ -125,7 +144,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public void ApplyStartupContext(string? mode,bool inspector)
     {
         ContextModeBox.SelectedIndex=mode switch{"ReflectiveAgent"=>6,"StructuredStateMemory"=>5,"ProjectStateMemory"=>4,"ActiveMemory"=>3,"AdaptiveMemory"=>2,"FullHistory"=>1,_=>0};
-        InspectContext.IsChecked=inspector;
+        ContextInspector.Enabled=inspector;
         if(agent!=null)agent.ContextMode=(AgentContextMode)ContextModeBox.SelectedIndex switch
         {AgentContextMode.ReflectiveAgent=>AgentContextMode.ReflectiveAgent,AgentContextMode.StructuredStateMemory=>AgentContextMode.StructuredStateMemory,AgentContextMode.ProjectStateMemory=>AgentContextMode.ProjectStateMemory,AgentContextMode.ActiveMemory=>AgentContextMode.ActiveMemory,AgentContextMode.AdaptiveMemory=>AgentContextMode.AdaptiveMemory,AgentContextMode.FullHistory=>AgentContextMode.FullHistory,_=>AgentContextMode.Compacted};
         ContextInspector.Enabled=inspector;

@@ -52,6 +52,44 @@ internal static class LaboratoryToolArgumentValidator
                 }
             }
         }
+        bool Has(string key)=>arguments.TryGetProperty(key,out _);
+        if(name is "replace_text" or "apply_patch")
+        {
+            bool old=Has("old_text"),range=Has("start_line")||Has("end_line")||Has("expected_text");
+            if(old==range)return "provide either old_text or start_line, end_line and expected_text";
+            if(range&&(!Has("start_line")||!Has("end_line")||!Has("expected_text")))return "line replacement requires start_line, end_line and expected_text";
+            if(range&&arguments.GetProperty("start_line").GetInt64()<1)return "start_line must be >= 1";
+            if(range&&arguments.GetProperty("end_line").GetInt64()<arguments.GetProperty("start_line").GetInt64())return "end_line must be >= start_line";
+            if(old&&string.IsNullOrEmpty(arguments.GetProperty("old_text").GetString()))return "old_text must not be empty";
+        }
+        if(name=="read_lines")
+        {
+            if(Has("path")==Has("result_id"))return "provide exactly one of path or result_id";
+            if(Has("path")&&(Has("stream")||Has("offset_chars")||Has("max_chars")))return "stream, offset_chars and max_chars require result_id";
+            if(Has("result_id")&&(Has("start_line")||Has("count")))return "start_line and count require path";
+        }
+        if(name=="memory_write")
+        {
+            if(Has("section")&&!new[]{"Project","Tools"}.Contains(arguments.GetProperty("section").GetString(),StringComparer.OrdinalIgnoreCase))return "section must be Project or Tools";
+            if(Has("field")&&arguments.GetProperty("field").GetString()=="id")return "id cannot be changed";
+            if(!Has("text")&&(!Has("field")||!Has("value")))return "provide text or both field and value";
+        }
+        if(name=="history_search")
+        {
+            bool messages=Has("scope")&&arguments.GetProperty("scope").GetString()=="messages";
+            bool recent=Has("recent")&&arguments.GetProperty("recent").GetBoolean();
+            if(!messages&&!recent&&!Has("operation")&&(!Has("query")||string.IsNullOrWhiteSpace(arguments.GetProperty("query").GetString())))return "provide query, recent=true, or operation";
+        }
+        if(name=="python_environment")
+        {
+            string? action=arguments.GetProperty("action").GetString();
+            if(action=="install"&&(!Has("packages")||arguments.GetProperty("packages").GetArrayLength()==0))return "install requires nonempty packages";
+            if(action=="run"&&(!Has("arguments")||arguments.GetProperty("arguments").GetArrayLength()==0))return "run requires nonempty arguments";
+        }
+        foreach(string key in new[]{"start_line","count","max_chars","timeout_seconds","limit","depth"})
+            if(Has(key)&&arguments.GetProperty(key).ValueKind==JsonValueKind.Number&&arguments.GetProperty(key).GetInt64()<1)return $"' {key}' must be positive".Replace("' ","'");
+        foreach(string key in new[]{"offset","offset_chars"})
+            if(Has(key)&&arguments.GetProperty(key).ValueKind==JsonValueKind.Number&&arguments.GetProperty(key).GetInt64()<0)return $"' {key}' must be nonnegative".Replace("' ","'");
         return null;
     }
 

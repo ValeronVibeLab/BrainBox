@@ -7,7 +7,6 @@ public sealed class AppPreferences
 {
     public string ModelSource { get; set; } = ModelSourceKind.LocalGguf;
     public string OpenAiModelId { get; set; } = "";
-    public string? StartupContextMode {get;set;}="ReflectiveAgent";
     public bool StartupContextInspector {get;set;}=true;
     public string? LastModelPath { get; set; }
     public bool HistoryEnabled { get; set; } = true;
@@ -15,12 +14,7 @@ public sealed class AppPreferences
     public bool LaboratoryToolsEnabled { get; set; } = true;
     public bool LaboratoryFullAccessEnabled { get; set; }
     public bool LaboratoryRestrictToWorkspace { get; set; } = true;
-    public MemoryModuleOptions MemoryModules {get;set;}=new();
     public AgentExecutionOptions AgentExecution {get;set;}=new();
-    public int EvidenceAnalysisInterval {get;set;}=5;
-    public int ReflectiveInterval {get;set;}=5;
-    public ActiveReviewOptions ActiveReview {get;set;}=new();
-    public AdaptiveMemoryOptions AdaptiveMemory {get;set;}=new();
     public string? DevelopmentWorkspacePath { get; set; }
     public string Language { get; set; } = "ru";
     public ResponseProcessingPreferences ResponseProcessing { get; set; } = new();

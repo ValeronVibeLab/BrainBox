@@ -23,7 +23,7 @@ public sealed class ReflectivePlan
     public string MemoryWrite(JsonElement args)
     {
         if(Modules?.WorkingMemory!=true)return "ERROR: working memory is disabled";
-        string section=args.TryGetProperty("section",out var sec)&&sec.ValueKind==JsonValueKind.String?sec.GetString()??"Knowledge":"Knowledge";
+        string section=args.TryGetProperty("section",out var sec)&&sec.ValueKind==JsonValueKind.String?sec.GetString()??"Project":"Project";
         string? id=args.TryGetProperty("id",out var key)&&key.ValueKind==JsonValueKind.String?key.GetString():null;
         string? field=args.TryGetProperty("field",out var f)&&f.ValueKind==JsonValueKind.String?f.GetString():null;
         if(!Modules.Sections.GetValueOrDefault(section))return "ERROR: section is disabled or unknown";
@@ -60,13 +60,8 @@ public sealed class ReflectivePlan
     }
     public static IReadOnlyList<object> MemoryTools()=>new object[]{
         new{type="function",function=new{name="memory_read",description="Читает индекс, раздел или запись общей памяти.",parameters=new{type="object",properties=new{section=new{type="string"},id=new{type="string"}},additionalProperties=false}}},
-        new{type="function",function=new{name="memory_write",description="Создаёт или обновляет запись общей памяти. Укажи section и необязательный id, затем text или field и value.",parameters=new{type="object",properties=new{section=new{type="string"},id=new{type="string"},text=new{type="string"},field=new{type="string"},value=new{}},additionalProperties=false}}}
+        new{type="function",function=new{name="memory_write",description="Создаёт или обновляет запись общей памяти. Укажи section (Project или Tools, по умолчанию Project), необязательный id, затем text или field и value.",parameters=new{type="object",properties=new{section=new{type="string"},id=new{type="string"},text=new{type="string"},field=new{type="string"},value=new{}},additionalProperties=false}}}
     };
-    public void AcceptEvidence(string document)
-    {
-        Document=JsonNode.Parse(document)!.AsObject();
-        Plan=document;Version++;Pending=false;
-    }
     public string Plan {get;private set;}="";
     public int Version {get;private set;}
     public int WorkOperations {get;set;}
@@ -102,8 +97,6 @@ public sealed class ReflectivePlan
     readonly List<JsonElement> messages=[];
     readonly Dictionary<int,bool> evidence=[];
     public JsonObject? Document {get;private set;}
-    public bool Complete=>Modules?.AutomaticCompletion!=false&&Modules?.CompletionCriteria!=false&&Document?["completion_criteria"] is JsonArray criteria&&criteria.Count>0&&criteria.All(c=>c?["status"]?.GetValue<string>()=="Verified");
-    public bool Blocked=>Modules?.AutomaticCompletion!=false&&Modules?.CompletionCriteria!=false&&Document?["completion_criteria"] is JsonArray criteria&&criteria.Count>0&&criteria.All(c=>c?["status"]?.GetValue<string>() is "Verified" or "Blocked")&&!Complete;
     public object Evidence()=>evidence.Select(x=>new{id=x.Key,success=x.Value}).ToArray();
     public int RecordOperation(bool success){int id=evidence.Count+1;evidence[id]=success;return id;}
     public void RecordMessage(object message)=>messages.Add(JsonSerializer.SerializeToElement(message));
@@ -130,13 +123,7 @@ public sealed class ReflectivePlan
                     if(updated==null){newEntries.Add(oldEntry.DeepClone());continue;}
                     foreach(var property in oldEntry)
                         if(updated[property.Key]==null)updated[property.Key]=property.Value?.DeepClone();
-                    if(Modules?.StateTracking==true&&!JsonNode.DeepEquals(oldEntry["current"],updated["current"])&&oldEntry["current"]!=null)
-                    {
-                        if(updated["initial"]==null)updated["initial"]=oldEntry["initial"]?.DeepClone()??oldEntry["current"]!.DeepClone();
-                        var revisions=updated["revisions"] as JsonArray??new JsonArray();
-                        if(updated["revisions"]==null)updated["revisions"]=revisions;
-                        revisions.Add(oldEntry["current"]!.DeepClone());
-                    }
+
                 }
             }
         if(Modules!=null)

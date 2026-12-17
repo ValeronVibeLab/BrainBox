@@ -12,6 +12,7 @@ public sealed class HybridModelEngine
     readonly LlamaServer local=new(); readonly OpenAiApiEngine cloud=new(); bool useCloud;
     public event EventHandler<string>? StatusChanged;
     public HybridModelEngine(){local.StatusChanged+=(s,e)=>StatusChanged?.Invoke(this,e);cloud.StatusChanged+=(s,e)=>StatusChanged?.Invoke(this,e);}
+    internal AgentResourceSample ResourceSample()=>useCloud?AgentResourceSample.Capture(null):local.ResourceSample();
     internal void UseDiagnosticClient(HttpClient client)=>local.UseDiagnosticClient(client);
     public bool SupportsThinking=>!useCloud&&local.SupportsThinking; public bool SupportsSystemRole=>useCloud||local.SupportsSystemRole; public bool SupportsTools=>useCloud||local.SupportsTools; public int ContextSize=>useCloud?cloud.ContextSize:local.ContextSize; public bool IsCloud=>useCloud;
     public Task<string?> TryAttachExistingAsync()=>local.TryAttachExistingAsync(); public Task StartAsync(string model,ModelProfile? profile=null){useCloud=false;return local.StartAsync(model,profile);} public Task StartOpenAiAsync(string model){useCloud=true;return cloud.StartAsync(model);} public Task StopAsync()=>useCloud?cloud.StopAsync():local.StopAsync(); public void UpdateGenerationSettings(ModelProfile profile){if(!useCloud)local.UpdateGenerationSettings(profile);}

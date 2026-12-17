@@ -5,12 +5,11 @@ using System.Text.Json.Nodes;
 
 namespace LunaLocalLlm;
 
-public sealed class ActiveMemorySession
+public sealed class AgentHistoryArchive
 {
     sealed record Operation(int Number,string Tool,JsonElement Arguments,string Result);
     readonly List<Operation> operations=[];
     readonly List<string> history=[];
-    readonly Dictionary<string,string> notebook=new(StringComparer.Ordinal);
     readonly string directory;
     readonly bool persist;
     static readonly JsonSerializerOptions JsonOptions=new(){Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
@@ -26,7 +25,7 @@ public sealed class ActiveMemorySession
         using var parsed=JsonDocument.Parse(document);
         File.AppendAllText(MemoryRevisionsPath,JsonSerializer.Serialize(new{saved_utc=DateTimeOffset.UtcNow,document=parsed.RootElement},JsonOptions)+Environment.NewLine,new UTF8Encoding(false));
     }
-    public ActiveMemorySession(string root,Guid id,bool persist=true)
+    public AgentHistoryArchive(string root,Guid id,bool persist=true)
     {
         this.persist=persist;directory=Path.Combine(root,id.ToString("N"));if(persist)Directory.CreateDirectory(directory);
     }
@@ -39,12 +38,11 @@ public sealed class ActiveMemorySession
         {
             var item=JsonSerializer.SerializeToElement(data);
             string? tool=item.GetProperty("Name").GetString();
-            if(tool!=null&&!Handles(tool)&&!ProjectStateMemory.Handles(tool)&&!StructuredStateMemory.Handles(tool))
+            if(tool!=null&&tool is not ("history_search" or "memory_read" or "memory_write"))
                 operations.Add(new(operations.Count+1,tool,item.GetProperty("arguments").Clone(),
                     item.GetProperty("result").GetProperty("Text").GetString()??string.Empty));
         }
     }
-    public string Notebook()=>JsonSerializer.Serialize(notebook,JsonOptions);
     public static object ReadableAssistantMessage(JsonElement message)
     {
         var node=JsonNode.Parse(message.GetRawText())!;
@@ -57,27 +55,6 @@ public sealed class ActiveMemorySession
     public string Execute(string name,JsonElement args)
     {
         string? Value(string key)=>args.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString():null;
-        if(name=="memory_read")
-        {
-            var id=Value("id");
-            if(id==null)return Notebook();
-            return notebook.TryGetValue(id,out var text)?JsonSerializer.Serialize(new{id,text},JsonOptions):"ERROR: unknown memory id";
-        }
-        if(name=="memory_write")
-        {
-            string? id=Value("id"),text=Value("text");
-            if(string.IsNullOrWhiteSpace(text)||text.Length>32000)return "ERROR: text must contain 1–32000 characters";
-            if(id!=null&&string.IsNullOrWhiteSpace(id))return "ERROR: memory id must not be empty";
-            id??=Guid.NewGuid().ToString("N");
-            bool existed=notebook.ContainsKey(id);
-            var updated=new Dictionary<string,string>(notebook,StringComparer.Ordinal){[id]=text};
-            var state=JsonSerializer.Serialize(updated,JsonOptions);
-            File.WriteAllText(Path.Combine(directory,"notebook.json.tmp"),state,new UTF8Encoding(false));
-            File.Move(Path.Combine(directory,"notebook.json.tmp"),Path.Combine(directory,"notebook.json"),true);
-            notebook[id]=text;
-            Record("notebook-write",new{id,text,notebook});
-            return JsonSerializer.Serialize(new{status=existed?"updated":"created",id},JsonOptions);
-        }
         if(name=="history_search")
         {
             string? query=Value("query");
@@ -125,35 +102,6 @@ public sealed class ActiveMemorySession
         }
         return "ERROR: unknown memory tool";
     }
-    public static bool Handles(string name)=>name is "history_search" or "memory_read" or "memory_write";
-    public static IReadOnlyList<object> Definitions()
-    {
-        static object Tool(string name,string description,object parameters)=>new{type="function",function=new{name,description,parameters}};
-        return new object[]{
-            Tool("history_search","Возвращает рабочие операции. recent=true получает последние операции; query выполняет текстовый поиск. Неполный result помечен complete=false: запроси operation по номеру для полного оригинала. offset и length позволяют читать его частями. Инструменты памяти исключены.",new{type="object",properties=new{query=new{type="string"},recent=new{type="boolean"},neighbors=new{type="integer"},limit=new{type="integer"},operation=new{type="integer"},offset=new{type="integer"},length=new{type="integer"}},additionalProperties=false}),
-            Tool("memory_read","Читает записную книжку или запись по id.",new{type="object",properties=new{id=new{type="string"}},additionalProperties=false}),
-            Tool("memory_write","Добавляет запись или заменяет текст записи с указанным id. Другие записи сохраняются.",new{type="object",properties=new{id=new{type="string"},text=new{type="string"}},required=new[]{"text"},additionalProperties=false})
-        };
-    }
-    public const string Instruction="""
-        Ты выполняешь задачу последовательно, используя доступные инструменты.
-
-        Полная история твоей работы сохраняется, но не передаётся тебе автоматически. У тебя есть доступ к истории и собственной записной книжке.
-
-        Если имеющихся сведений недостаточно для принятия решения, воспользуйся инструментами поиска по истории или чтения памяти.
-
-        Сохраняй в записной книжке важные факты, результаты действий, обнаруженные ошибки, ограничения, принятые решения и сведения, которые могут понадобиться на последующих этапах работы.
-
-        Дополняй существующие записи новыми сведениями и исправляй их, если появились подтверждённые изменения. Не удаляй актуальную информацию.
-
-        Перед повторением ранее выполненного действия проверь его предыдущие результаты, если они тебе неизвестны.
-
-        При возникновении ошибки установи её причину и рассмотри альтернативные способы решения.
-
-        Отличай подтверждённые факты от предположений. Не выдумывай результаты действий. Если необходимая информация отсутствует, обратись к истории или выполни соответствующую проверку.
-
-        Используй инструменты памяти по необходимости. Не обращайся к ним без конкретной цели.
-
-        Основная задача имеет приоритет над обслуживанием памяти.
-        """;
+    public static bool Handles(string name)=>name=="history_search";
+    public static object Definition()=>new{type="function",function=new{name="history_search",description="Поиск рабочих операций по ключевым словам, получение последних операций через recent или полной операции по номеру.",parameters=new{type="object",properties=new{query=new{type="string"},recent=new{type="boolean"},neighbors=new{type="integer"},limit=new{type="integer"},operation=new{type="integer"},offset=new{type="integer"},length=new{type="integer"},scope=new{type="string",@enum=new[]{"messages","operations"}},message_start=new{type="integer"}},additionalProperties=false}}};
 }

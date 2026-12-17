@@ -46,32 +46,6 @@ irregularVad.Feed(0.030f, start.AddMilliseconds(820));
 irregularVad.Feed(0.030f, start.AddMilliseconds(940));
 Check(!irregularVad.HasMeaningfulSpeech, "Sparse callbacks must not inflate speech duration.");
 
-var readOnlyTask = new LaboratoryTaskGuard("Прочитай main.py и объясни его устройство. Ничего не изменяй.");
-readOnlyTask.RecordToolResult("read_file",false,"content");
-Check(!readOnlyTask.RequiresMutation,"Read-only task must not require a mutation.");
-Check(readOnlyTask.EvaluateText("Файл прочитан.")==LaboratoryCompletionDecision.Accept,"Read-only completion must be accepted.");
-
-var successfulChange = new LaboratoryTaskGuard("Исправь ошибку в main.py.");
-successfulChange.RecordToolResult("read_file",false,"content");
-successfulChange.RecordToolResult("replace_text",false,"changed",LaboratoryToolOutcome.SuccessChanged,true);
-Check(successfulChange.SuccessfulMutation,"Successful write must be tracked separately from reading.");
-Check(successfulChange.EvaluateText("Файл исправлен.")==LaboratoryCompletionDecision.Accept,"Confirmed mutation must allow the final answer.");
-
-var prematureClaim = new LaboratoryTaskGuard("Исправь ошибку в main.py.");
-prematureClaim.RecordToolResult("read_file",false,"content");
-Check(prematureClaim.EvaluateText("Файл исправлен.")==LaboratoryCompletionDecision.RetryForMutation,"A premature success claim must receive one corrective turn.");
-Check(prematureClaim.EvaluateText("Файл исправлен.")==LaboratoryCompletionDecision.MutationUnconfirmed,"A repeated text answer must not loop or become a confirmed change.");
-Check(prematureClaim.FormatFactualResult(LaboratoryCompletionDecision.MutationUnconfirmed,"Полезный анализ").Contains("Анализ модели"),"Useful analysis must be preserved with the factual result.");
-
-var failedWrite = new LaboratoryTaskGuard("Измени main.py.");
-failedWrite.RecordToolResult("replace_file",true,"Файл недоступен");
-Check(failedWrite.EvaluateText("Не удалось записать файл.")==LaboratoryCompletionDecision.MutationFailed,"A failed write must be reported as failed.");
-Check(failedWrite.FormatFactualResult(LaboratoryCompletionDecision.MutationFailed,"Причина описана").Contains("Файл недоступен"),"The actual write error must be retained.");
-
-var justifiedRefusal = new LaboratoryTaskGuard("Исправь main.py, если это необходимо.");
-justifiedRefusal.RecordToolResult("read_file",false,"content");
-Check(justifiedRefusal.EvaluateText("Ошибок не обнаружено, изменения не требуются.")==LaboratoryCompletionDecision.NoChangeRequired,"A justified no-change result must not force a write.");
-
 var longAgentRun = new LaboratoryActionMonitor();
 for(var i=0;i<25;i++)longAgentRun.Observe("read_file",$"{{\"path\":\"file-{i}.py\"}}",$"content-{i}",false);
 Check(longAgentRun.TotalActions==25,"Laboratory action monitoring must not stop or cap runs beyond sixteen actions.");
@@ -86,12 +60,6 @@ cancelledRun.Cancel();
 var cancellationObserved=false;
 try{cancelledRun.Token.ThrowIfCancellationRequested();}catch(OperationCanceledException){cancellationObserved=true;}
 Check(cancellationObserved,"Manual cancellation token must interrupt an active agent loop.");
-
-Check(!LaboratoryToolRecovery.ShouldRetry("tool_calls",1,true,false),"A valid tool call must not be repeated.");
-Check(LaboratoryToolRecovery.ShouldRetry("length",0,true,false),"A required tool call truncated before emission must receive one corrective attempt.");
-Check(!LaboratoryToolRecovery.ShouldRetry("length",0,true,true),"The corrective attempt must be limited to one.");
-Check(!LaboratoryToolRecovery.ShouldRetry("length",1,true,false),"Incomplete tool calls must never be retried or executed automatically.");
-Check(!LaboratoryToolRecovery.ShouldRetry("length",0,false,false),"A normal final text turn must not be converted into a required tool retry.");
 
 var safeFragment=ToolArgumentDiagnostics.SafeFragment("{\"executable\":\"python\",\"arguments\":[\"-c\",\"password=secret-value\"],\"timeout_seconds\":1",83);
 Check(safeFragment.Contains("timeout_seconds"),"Known structural argument keys must remain visible in diagnostics.");

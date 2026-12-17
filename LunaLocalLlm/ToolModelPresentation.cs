@@ -10,6 +10,21 @@ public static class ToolModelPresentation
             if(output<0)return result.Text;
             return string.Join("\n",environmentLines.Take(output).Where(line=>!line.StartsWith("STDOUT_FILE:",StringComparison.Ordinal)&&!line.StartsWith("STDERR_FILE:",StringComparison.Ordinal)&&!line.StartsWith("COMMAND:",StringComparison.Ordinal)&&!line.StartsWith("DURATION_MS:",StringComparison.Ordinal)).Concat(environmentLines.Skip(output)));
         }
+        if(tool is "list_files" or "find_files" or "search_text")
+        {
+            try
+            {
+                if(System.Text.Json.Nodes.JsonNode.Parse(result.Text) is System.Text.Json.Nodes.JsonObject page&&page["items"] is not null)
+                {
+                    // Counts of traversal work are retained in the original result, outside the model view.
+                    page.Remove("inspected");page.Remove("excluded");page.Remove("returned");
+                    if(page["note"] is null)page.Remove("note");
+                    if(page["next_offset"] is null)page.Remove("next_offset");
+                    return page.ToJsonString(ToolResultDelivery.TextJson);
+                }
+            }
+            catch(System.Text.Json.JsonException){}
+        }
         // Keep file contents and JSON pages byte-for-byte as delivered by their tools.
         if(tool is not ("run_process" or "python_environment") || result.StandardOutput==null&&result.StandardError==null)
             return result.Text;

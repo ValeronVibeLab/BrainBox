@@ -916,6 +916,9 @@ static void EfficiencyPresentation()=>WithProcessRunner((runner,root)=>
 });
 static void EfficiencyHistory()
 {
+    var page=new LaboratoryToolResult("{\"items\":[\"src/a.cs\"],\"inspected\":100,\"excluded\":3,\"returned\":1,\"has_more\":true,\"next_offset\":1}",".");
+    var compact=ToolModelPresentation.Format("list_files",page);
+    True(compact.Contains("src/a.cs")&&compact.Contains("next_offset")&&!compact.Contains("inspected")&&!compact.Contains("excluded"),"page diagnostics not removed");
     var history=new[]{new ChatMessage("user","task"),new ChatMessage("activity","progress"){AgentIteration=1},new ChatMessage("assistant","done")};
     var result=InstructionComposer.FullDevelopmentHistory(history,true,"same","same");
     True(result.Count==3&&!result.Any(m=>m.role=="activity")&&result[0].content.Split("same").Length==2,"history or instruction duplication");

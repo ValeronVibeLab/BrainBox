@@ -1083,6 +1083,8 @@ public sealed class LaboratoryAgent
                      $"path={result.ResolvedPath??"n/a"}; cwd={result.WorkingDirectory??"n/a"}; state_changed={result.StateChanged?.ToString()??"unknown"}"+
                      (result.StandardOutputReference!=null?$"; read_lines stream=stdout/stderr with result_id={correlationId:D}":"")+"]\n"+delivery.Text
                     :delivery.Text;
+                if(!delivery.Partial&&modelText!=result.Text&&contextResult!=null)
+                    contextResult=$"[result_id={correlationId:D}; оригинал доступен через read_lines.]\n"+contextResult;
                 if(delivery.Partial&&modelText!=result.Text&&contextResult!=null)
                 {
                     int newline=delivery.Text.IndexOf('\n');

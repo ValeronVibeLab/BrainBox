@@ -758,6 +758,11 @@ static void WithLaboratory(Action<string,string> test)
 static void SafeSourceEditing()
 {
     var definitions=LaboratoryAgent.Definitions();
+    var names=definitions.Select(d=>System.Text.Json.JsonSerializer.SerializeToElement(d).GetProperty("function").GetProperty("name").GetString()).ToArray();
+    True(!names.Contains("apply_patch")&&!names.Contains("move_file")&&names.Contains("replace_text")&&names.Contains("move_path"),"legacy tools advertised to model");
+    var legacySchemas=LaboratoryToolArgumentValidator.CreateSchemas(definitions.Concat(LaboratoryAgent.LegacyDefinitions()).ToArray());
+    True(LaboratoryToolArgumentValidator.Validate("apply_patch",System.Text.Json.JsonSerializer.SerializeToElement(new{path="a",old_text="b",new_text="c"}),legacySchemas)==null,"legacy patch schema rejected");
+    True(LaboratoryToolArgumentValidator.Validate("move_file",System.Text.Json.JsonSerializer.SerializeToElement(new{source_path="a",destination_path="b"}),legacySchemas)==null,"legacy move schema rejected");
     var current=System.Text.Json.JsonSerializer.SerializeToElement(definitions).EnumerateArray().Single(x=>x.GetProperty("function").GetProperty("name").GetString()=="replace_text").GetRawText();
     var previous=System.Text.Json.JsonSerializer.Serialize(new{type="function",function=new{name="replace_text",description="Изменяет существующий файл, заменяя ровно одно точное вхождение old_text на new_text. Если новое содержимое совпадает с исходным, возвращает успешный результат без изменения.",parameters=new{type="object",properties=new{path=new{type="string"},old_text=new{type="string"},new_text=new{type="string"}},required=new[]{"path","old_text","new_text"},additionalProperties=false}}});
     Console.WriteLine($"replace_text serialized JSON chars: before={previous.Length}, after={current.Length}");
@@ -792,6 +797,10 @@ static void SafeSourceEditing()
         File.WriteAllText(path,"a\nb\r\nc\n",new System.Text.UnicodeEncoding(false,true,true));
         True(!Call("replace_text",new{path="snake.py",start_line=2,end_line=2,expected_text="b",new_text="B"}).IsError,"UTF16 edit failed");
         True(File.ReadAllText(path)=="a\nB\r\nc\n"&&File.ReadAllBytes(path).Take(2).SequenceEqual(new byte[]{0xff,0xfe}),"mixed endings or encoding lost");
+        True(!Call("apply_patch",new{path="snake.py",old_text="B",new_text="C"}).IsError,"legacy patch failed");
+        var oldMove=Call("move_file",new{source_path="snake.py",destination_path="missing/snake.py"});
+        True(oldMove.IsError&&File.Exists(path),"legacy move created missing parent");
+        True(!Call("move_path",new{source_path="snake.py",destination_path="nested/snake.py"}).IsError&&File.Exists(Path.Combine(root,"nested","snake.py")),"move_path failed to create parent");
     });
 }
 

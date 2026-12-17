@@ -165,6 +165,7 @@ try
     await ToolEfficiencyChecks.Run(root);
     await ProjectStateChecks.Run(root);
     await StructuredChecks.Run(root);
+    await UnicodeSerializationChecks.Run(root);
     await ReflectiveChecks.Run(root);
     await ModularChecks.Run(root);
     EnvironmentTraversalChecks.Run(root);

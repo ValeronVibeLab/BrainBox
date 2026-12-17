@@ -467,7 +467,7 @@ public sealed class LaboratoryWorkspace
     }
     LaboratoryToolResult GetFileInfo(JsonElement args)
     {
-        var relative=Required(args,"path");var path=SafeFilePath(relative);if(!File.Exists(path))return new("ERROR: file not found",relative,IsError:true);var info=new FileInfo(path);return new(JsonSerializer.Serialize(new{path=relative,size=info.Length,extension=info.Extension,last_write=info.LastWriteTimeUtc.ToString("O"),is_read_only=info.IsReadOnly}),relative);
+        var relative=Required(args,"path");var path=SafeFilePath(relative);if(!File.Exists(path))return new("ERROR: file not found",relative,IsError:true);var info=new FileInfo(path);return new(ModelContextJson.Serialize(new{path=relative,size=info.Length,extension=info.Extension,last_write=info.LastWriteTimeUtc.ToString("O"),is_read_only=info.IsReadOnly}),relative);
     }
     LaboratoryToolResult CompareFiles(JsonElement args)
     {
@@ -485,7 +485,7 @@ public sealed class LaboratoryWorkspace
     {
         var relative=Required(args,"path");var path=SafeProjectPath(relative);var info=new FileInfo(path);if(!info.Exists)return new("ERROR: file not found",relative,IsError:true);
         using var stream=File.OpenRead(path);var header=new byte[Math.Min(32,(int)Math.Min(info.Length,32))];stream.ReadExactly(header);
-        return new(JsonSerializer.Serialize(new{size=info.Length,extension=info.Extension,header_hex=Convert.ToHexString(header),last_write_utc=info.LastWriteTimeUtc}),relative);
+        return new(ModelContextJson.Serialize(new{size=info.Length,extension=info.Extension,header_hex=Convert.ToHexString(header),last_write_utc=info.LastWriteTimeUtc}),relative);
     }
     LaboratoryToolResult CopyPath(JsonElement args)
     {
@@ -703,7 +703,7 @@ public sealed class LaboratoryAgent
             }
             activeBase[0]=new {role="system",content=((JsonElement)JsonSerializer.SerializeToElement(messages[0])).GetProperty("content").GetString()+"\n\n"+(reflective?reflection.WorkPrompt():project!=null?ProjectStateMemory.Instruction:structured!=null?StructuredStateMemory.Instruction:ActiveMemorySession.Instruction)};
             messages.Clear();messages.AddRange(activeBase);
-            if(!reflective)messages.Add(structured!=null?new {role="user",content="MEMORY INDEX и TASK (данные):\n"+System.Text.Json.JsonSerializer.Serialize(new{index=structured.Index(),task=structured.Task()})}:project!=null?new {role="user",content="Состояние проекта и задачи (данные):\n"+ProjectStateMemory.Serialize(project.Context())}:new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
+            if(!reflective)messages.Add(structured!=null?new {role="user",content="MEMORY INDEX и TASK (данные):\n"+ModelContextJson.Serialize(new{index=structured.Index(),task=structured.Task()})}:project!=null?new {role="user",content="Состояние проекта и задачи (данные):\n"+ProjectStateMemory.Serialize(project.Context())}:new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
         }
         var options=AdaptiveOptions.Normalize();
         AdaptiveMemoryState? adaptive=contextMode==AgentContextMode.AdaptiveMemory?new():null;
@@ -808,7 +808,7 @@ public sealed class LaboratoryAgent
                     adaptive.MarkAttempt();
                     var reviewMessages=new List<object>{
                         new {role="system",content=AdaptiveMemoryState.ReviewInstruction(options.Budget)},
-                        new {role="user",content=System.Text.Json.JsonSerializer.Serialize(new{task=latestUserRequest,protectedContext=protectedMessages,previousMemory=adaptive.Memory,newMessages=adaptive.Pending})}
+                        new {role="user",content=ModelContextJson.Serialize(new{task=latestUserRequest,protectedContext=protectedMessages,previousMemory=adaptive.Memory,newMessages=adaptive.Pending})}
                     };
                     var reviewClock=Stopwatch.StartNew();
                     try
@@ -1118,7 +1118,7 @@ public sealed class LaboratoryAgent
                     messages.Clear();messages.AddRange(activeBase);
                     if(reflective){reflection.LastGroup=new List<object>{interruption};reflection.Pending=modules.AnalysisAfterError||modules.PeriodicAnalysis;}
                     if(reflective)if(modules.WorkingMemory&&reflection.Version>0)messages.Add(new{role="user",content="Рабочая память:\n"+reflection.Plan});
-                    else if(structured!=null){messages.Add(new {role="user",content="MEMORY INDEX и TASK (данные):\n"+System.Text.Json.JsonSerializer.Serialize(new{index=structured.Index(),task=structured.Task()})});messages.AddRange(structuredWorking);messages.AddRange(structuredMemory);}
+                    else if(structured!=null){messages.Add(new {role="user",content="MEMORY INDEX и TASK (данные):\n"+ModelContextJson.Serialize(new{index=structured.Index(),task=structured.Task()})});messages.AddRange(structuredWorking);messages.AddRange(structuredMemory);}
                     else if(project!=null)messages.Add(new {role="user",content="Состояние проекта и задачи (данные):\n"+ProjectStateMemory.Serialize(project.Context())});
                     else messages.Add(new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
                     messages.Add(interruption);
@@ -1146,7 +1146,7 @@ public sealed class LaboratoryAgent
                     {
                         if(response.ToolCalls.All(c=>c.Name is "memory_read" or "memory_write" or "history_search"))structuredMemory.AddRange(turnMessages);
                         else {structuredWorking=new List<object>(turnMessages);structuredMemory.Clear();}
-                        messages.Add(new {role="user",content="MEMORY INDEX и TASK (данные):\n"+System.Text.Json.JsonSerializer.Serialize(new{index=structured.Index(),task=structured.Task()})});
+                        messages.Add(new {role="user",content="MEMORY INDEX и TASK (данные):\n"+ModelContextJson.Serialize(new{index=structured.Index(),task=structured.Task()})});
                         messages.AddRange(structuredWorking);messages.AddRange(structuredMemory);
                     }
                     else if(project!=null)messages.Add(new {role="user",content="Состояние проекта и задачи (данные):\n"+ProjectStateMemory.Serialize(project.Context())});

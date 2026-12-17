@@ -16,6 +16,7 @@ public sealed class AppPreferences
     public bool LaboratoryFullAccessEnabled { get; set; }
     public bool LaboratoryRestrictToWorkspace { get; set; } = true;
     public MemoryModuleOptions MemoryModules {get;set;}=new();
+    public AgentExecutionOptions AgentExecution {get;set;}=new();
     public int ReflectiveInterval {get;set;}=5;
     public ActiveReviewOptions ActiveReview {get;set;}=new();
     public AdaptiveMemoryOptions AdaptiveMemory {get;set;}=new();

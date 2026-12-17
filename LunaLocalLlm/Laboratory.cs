@@ -608,6 +608,7 @@ public sealed class LaboratoryAgent
     public string? LastMemoryRevisionsPath {get;private set;}
     int reviewRequested;
     public void RequestMemoryReview()=>Interlocked.Exchange(ref reviewRequested,1);
+    public AgentExecutionOptions ExecutionOptions {get;set;}=new();
     public event Action<long,string>? IntermediateText;
     public AgentContextMode ContextMode { get; set; }=AgentContextMode.Compacted;
     public bool FullAccessEnabled { get; set; }
@@ -623,6 +624,14 @@ public sealed class LaboratoryAgent
     public UsageSummary LastUsage { get; private set; } = new(null,null,0,0);
     public LaboratoryAgent(HybridModelEngine server,LaboratoryWorkspace workspace){this.server=server;this.workspace=workspace;processRunner=new LaboratoryProcessRunner(workspace.RootPath);}
     public async Task<string> RunAsync(IReadOnlyList<ChatMessage> context,CancellationToken token,LaboratorySupplementQueue? supplements=null,IReadOnlyList<ChatMessage>? sourceHistory=null)
+    {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+        if(ExecutionOptions.MaxSeconds>0)deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(ExecutionOptions.MaxSeconds,1,86400)));
+        try{return await RunCoreAsync(context,deadline.Token,supplements,sourceHistory);}
+        catch(OperationCanceledException) when(deadline.IsCancellationRequested&&!token.IsCancellationRequested)
+        {LaboratoryDiagnostics.Log("agent stopped: task time limit");return "[Достигнут лимит времени задачи.]";}
+    }
+    async Task<string> RunCoreAsync(IReadOnlyList<ChatMessage> context,CancellationToken token,LaboratorySupplementQueue? supplements,IReadOnlyList<ChatMessage>? sourceHistory)
     {
         LastUsage=new(null,null,0,0);
         var modules=System.Text.Json.JsonSerializer.Deserialize<MemoryModuleOptions>(System.Text.Json.JsonSerializer.Serialize(MemoryModules))??new();
@@ -726,11 +735,13 @@ public sealed class LaboratoryAgent
                 LaboratoryDiagnostics.Log($"task supplement accepted: chars={supplement.Length}");
             }
         }
-        long step=0;
+        long step=0;int workIterations=0;
         while(true)
         {
             ApplySupplements();
             token.ThrowIfCancellationRequested();
+            if(ExecutionOptions.MaxIterations>0&&workIterations>=ExecutionOptions.MaxIterations)
+            {LaboratoryDiagnostics.Log("agent stopped: iteration limit");return "[Достигнут лимит рабочих итераций. Задача может быть выполнена частично.]";}
             if(reflective&&reflection.Pending&&(reflection.Version>0||modules.InitialAnalysis))
             {
                 var analysisMessages=new List<object>{new{role="system",content=reflection.AnalysisPrompt()},new{role="user",content=ReflectivePlan.Encode(new{task=activeBase.Skip(1),previous_plan=reflection.Plan,cycle=reflection.Cycle,cycle_history=reflection.CycleHistory,completion_candidate=reflection.Candidate,evidence_index=reflection.Evidence()})}};
@@ -1052,7 +1063,7 @@ public sealed class LaboratoryAgent
                 if(repetitionWarning!=null){LaboratoryDiagnostics.Log($"agent progress warning: {repetitionWarning}");progressWarnings.Add(repetitionWarning);}
                 if(reflective&&call.Name is "list_files" or "find_files" or "search_text")
                     LaboratoryDiagnostics.Log($"reflective file result: tool={call.Name}, chars={result.Text.Length}, lines={result.Text.Count(c=>c=='\n')+1}, cycle={reflection.Cycle}, iterations={reflection.Iterations}");
-                taskGuard.RecordToolResult(call.Name,result.IsError,result.Text,result.Outcome);
+                taskGuard.RecordToolResult(call.Name,result.IsError,result.Text,result.Outcome,result.StateChanged,result.TestSummary);
                 if(active!=null)active.Record("tool-result",new{call.Id,call.Name,arguments=call.Arguments,result});
                 var denied=result.Outcome==LaboratoryToolOutcome.Denied;if(archive!=null)archive.Record("raw-tool-result",new{correlationId,call.Id,call.Name,result});
                 resultArchive[correlationId]=result;
@@ -1064,7 +1075,7 @@ public sealed class LaboratoryAgent
                      (result.StandardOutputReference!=null?$"; read_lines stream=stdout/stderr with result_id={correlationId:D}":"")+"]\n"+delivery.Text
                     :delivery.Text;
                 var evidence=LaboratoryActionMonitor.FailureEvidence(result.StandardError??"",result.IsError,result.ExitCode);
-                if(result.TestSummary is { } tests&&contextResult!=null)
+                if(result.TestSummary is { Status: not TestRunStatus.Unknown and not TestRunStatus.NotApplicable } tests&&contextResult!=null&&modelText==result.Text)
                     contextResult=$"[Tests: {tests.Status}; total={tests.Total?.ToString()??"unknown"}; passed={tests.Passed?.ToString()??"unknown"}; failed={tests.Failed?.ToString()??"unknown"}"+(result.ExitCode==0&&tests.Status==TestRunStatus.Failed?"; WARNING: exit code 0 contradicts failed tests":"")+"]\n"+contextResult;
                 if(evidence is not null)contextResult="[Process diagnostic: "+evidence+"]\n"+contextResult;
                 if(active!=null&&repetitionWarning!=null&&contextResult!=null)contextResult="[Progress warning: "+repetitionWarning+"]\n"+contextResult;
@@ -1131,6 +1142,12 @@ public sealed class LaboratoryAgent
                 }
                 LaboratoryDiagnostics.Log($"tool turn safely interrupted after {completedToolResults.Count} completed operation(s)");
                 continue;
+            }
+            if(response.ToolCalls.Any(c=>c.Name is not ("history_search" or "memory_read" or "memory_write" or "project_state_read" or "project_state_write")))workIterations++;
+            if(ExecutionOptions.MaxRepeats>=4&&actionMonitor.UnproductiveRepeats>=ExecutionOptions.MaxRepeats)
+            {
+                LaboratoryDiagnostics.Log($"agent stopped: repeated actions without progress ({actionMonitor.UnproductiveRepeats})");
+                return $"[Задача остановлена после {actionMonitor.UnproductiveRepeats} повторений без прогресса. Проверьте причину в журнале.]";
             }
             var turnMessages=new List<object>{active!=null?ActiveMemorySession.ReadableAssistantMessage(response.Message):response.Message};turnMessages.AddRange(completedToolResults);
             if(progressWarnings.Count>0&&active==null){turnMessages.Add(new {role="user",content="Диагностика BrainBox: несколько одинаковых результатов без видимого продвижения. Проверь первопричину и пересмотри стратегию, если повтор не является необходимым ожиданием или проверкой. " + string.Join(" ",progressWarnings)});LaboratoryDiagnostics.Log($"agent progress notice sent: count={progressWarnings.Count}");}

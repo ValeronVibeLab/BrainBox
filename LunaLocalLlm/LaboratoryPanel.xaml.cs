@@ -26,6 +26,13 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
         WindowPlacementSettings.AttachAuxiliary(dialog,"memory-modules");
         if(dialog.ShowDialog()==true){MemoryModules=dialog.Options;ContextModeBox.SelectedIndex=6;MemoryModulesChanged?.Invoke(MemoryModules);}
     }
+    public event Action<AgentExecutionOptions>? ExecutionOptionsChanged;
+    void ExecutionOptions_Click(object sender,RoutedEventArgs e)
+    {
+        if(agent==null)return;
+        var dialog=new AgentExecutionWindow(agent.ExecutionOptions){Owner=Window.GetWindow(this)};
+        if(dialog.ShowDialog()==true){agent.ExecutionOptions=dialog.Options;ExecutionOptionsChanged?.Invoke(dialog.Options);}
+    }
     void RefreshEnvironment_Click(object sender,RoutedEventArgs e)
     {
         LaboratoryEnvironmentPassport.Invalidate();

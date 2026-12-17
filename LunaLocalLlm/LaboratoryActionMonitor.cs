@@ -22,10 +22,11 @@ public sealed class LaboratoryActionMonitor
     }
 
     public long TotalActions { get; private set; }
+    public int UnproductiveRepeats {get;private set;}
 
     public string? Observe(string tool,string arguments,string result,bool isError)
     {
-        TotalActions++;
+        TotalActions++;UnproductiveRepeats=0;
         // Polling a running process is expected; only completed failures count.
         if(tool is "process_status" or "process_output" or "process_stdin")return null;
         string? causeWarning=null;
@@ -38,7 +39,8 @@ public sealed class LaboratoryActionMonitor
                 if(cause.Length>240)cause=cause[..240];
                 recentFailures.Enqueue(cause);
                 while(recentFailures.Count>8)recentFailures.Dequeue();
-                if(recentFailures.Count(x=>x==cause)==3)
+                UnproductiveRepeats=recentFailures.Count(x=>x==cause);
+                if(UnproductiveRepeats==3)
                     causeWarning=$"Repeated failure cause across recent operations: {cause}. Review the cause and change strategy before retrying.";
             }
         }
@@ -51,6 +53,7 @@ public sealed class LaboratoryActionMonitor
         var fingerprint=$"{tool}\n{arguments}\n{(isError&&signature.Length>0?signature:result)}";
         if(string.Equals(fingerprint,previousFingerprint,StringComparison.Ordinal))consecutiveRepeats++;
         else{previousFingerprint=fingerprint;consecutiveRepeats=1;}
+        UnproductiveRepeats=Math.Max(UnproductiveRepeats,consecutiveRepeats);
         if(consecutiveRepeats==3||consecutiveRepeats>3&&consecutiveRepeats%10==0)
             return $"The same tool call with identical arguments has failed repeatedly (tool={tool}, consecutive={consecutiveRepeats}, total_actions={TotalActions}). Do not retry unchanged arguments. Inspect the error/output, change the path or strategy, or report the blocker.";
         return causeWarning;

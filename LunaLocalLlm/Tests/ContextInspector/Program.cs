@@ -102,11 +102,24 @@ foreach(bool fail in new[]{false,true})
     Check(post.Count(m=>m.TryGetProperty("content",out var c)&&c.ValueKind==JsonValueKind.String&&c.GetString()!.StartsWith("Рабочая память:"))==1,"Duplicate plan");
 }
 Console.WriteLine("PASS: module defaults, recovery guards, evidence provenance, periodic success/failure, full history.");
+using(var recoveryHandler=new BaselineScript{TruncateFirst=true})
+using(var recoveryHttp=new HttpClient(recoveryHandler){BaseAddress=new Uri("http://localhost")})
+{
+    var recoveryEngine=new HybridModelEngine();recoveryEngine.UseDiagnosticClient(recoveryHttp);
+    var recoveryAgent=new LaboratoryAgent(recoveryEngine,new LaboratoryWorkspace(ws,Path.Combine(root,"recovery-ops")))
+        {Modules=new(){ToolRecovery=true},ArchiveRoot=Path.Combine(root,"recovery-archive")};
+    Check(await recoveryAgent.RunAsync([new ChatMessage("user","Inspect workspace")],CancellationToken.None)=="Done","Recovery did not continue");
+    bool HasRecovery(string body)=>J(body).GetProperty("messages").EnumerateArray().Any(m=>m.TryGetProperty("content",out var c)&&c.ValueKind==JsonValueKind.String&&c.GetString()!.Contains("Предыдущий вызов инструмента оборвался"));
+    Check(HasRecovery(recoveryHandler.Work[1]),"Recovery instruction missing");
+    Check(!HasRecovery(recoveryHandler.Work[2]),"Recovery instruction leaked");
+}
+Console.WriteLine("PASS: truncated tool arguments retried once without retaining the temporary instruction.");
 
 sealed class BaselineScript:HttpMessageHandler
 {
     public int Analysis;
     public bool FailReview;
+    public bool TruncateFirst;
     public List<string> Work=[];public List<string> Bodies=[];
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
     {
@@ -115,13 +128,18 @@ sealed class BaselineScript:HttpMessageHandler
         if(request.RequestUri.AbsolutePath=="/tokenize")return Reply(new{tokens=new[]{1}});
         string body=await request.Content!.ReadAsStringAsync(token);Bodies.Add(body);
         using var doc=JsonDocument.Parse(body);
-        object message;
+        object message;string finish="stop";
         if(!doc.RootElement.TryGetProperty("tools",out _))
         {Analysis++;message=new{role="assistant",content=FailReview&&Analysis>1?"invalid":"{\"project\":[],\"tools\":[]}"};}
         else
         {
             Work.Add(body);int n=Work.Count;
-            if(n>=8)message=new{role="assistant",content="Done"};
+            if(TruncateFirst&&n==1)
+            {
+                finish="length";
+                message=new{role="assistant",content=(string?)null,tool_calls=new[]{new{id="partial",type="function",function=new{name="write_file",arguments="{\"path\":"}}}};
+            }
+            else if(n>=8)message=new{role="assistant",content="Done"};
             else
             {
                 string name=n==1?"replace_text":"list_files";
@@ -129,6 +147,6 @@ sealed class BaselineScript:HttpMessageHandler
                 message=new{role="assistant",content=(string?)null,tool_calls=new[]{new{id="call-"+n,type="function",function=new{name,arguments=args}}}};
             }
         }
-        return Reply(new{choices=new[]{new{message,finish_reason="stop"}},usage=new{prompt_tokens=100,completion_tokens=20}});
+        return Reply(new{choices=new[]{new{message,finish_reason=finish}},usage=new{prompt_tokens=100,completion_tokens=20}});
     }
 }

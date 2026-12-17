@@ -55,7 +55,7 @@ Console.WriteLine("PASS: 26 exposed tools, 2 legacy aliases; valid samples and i
 using var handler=new BaselineScript();
 using var http=new HttpClient(handler){BaseAddress=new Uri("http://localhost")};
 var engine=new HybridModelEngine();engine.UseDiagnosticClient(http);
-var agent=new LaboratoryAgent(engine,new LaboratoryWorkspace(ws,Path.Combine(root,"operations"))){ArchiveRoot=Path.Combine(root,"archive")};
+var agent=new LaboratoryAgent(engine,new LaboratoryWorkspace(ws,Path.Combine(root,"operations"))){ArchiveRoot=Path.Combine(root,"archive"),Modules=new(){InitialAnalysis=true}};
 var answer=await agent.RunAsync([new ChatMessage("user","Inspect workspace"),new ChatMessage("assistant","Earlier answer"),new ChatMessage("user","Clarification")],CancellationToken.None);
 Check(answer=="Done"&&handler.Analysis==1&&handler.Work.Count==8,"Unexpected loop count");
 var last=J(handler.Work[^1]).GetProperty("messages").EnumerateArray().ToArray();
@@ -95,7 +95,7 @@ foreach(bool fail in new[]{false,true})
     using var reviewHttp=new HttpClient(reviewHandler){BaseAddress=new Uri("http://localhost")};
     var reviewEngine=new HybridModelEngine();reviewEngine.UseDiagnosticClient(reviewHttp);
     var reviewAgent=new LaboratoryAgent(reviewEngine,new LaboratoryWorkspace(ws,Path.Combine(root,"review-ops")))
-        {Modules=new(){PeriodicAnalysis=true,AnalysisInterval=5},ArchiveRoot=Path.Combine(root,"review-archive")};
+        {Modules=new(){InitialAnalysis=true,PeriodicAnalysis=true,AnalysisInterval=5},ArchiveRoot=Path.Combine(root,"review-archive")};
     Check(await reviewAgent.RunAsync([new ChatMessage("user","Inspect workspace")],CancellationToken.None)=="Done","Review stopped task");
     Check(reviewHandler.Analysis==2,"Review not scheduled after five groups");
     var post=J(reviewHandler.Work[5]).GetProperty("messages").EnumerateArray().ToArray();
@@ -108,7 +108,7 @@ using(var recoveryHttp=new HttpClient(recoveryHandler){BaseAddress=new Uri("http
 {
     var recoveryEngine=new HybridModelEngine();recoveryEngine.UseDiagnosticClient(recoveryHttp);
     var recoveryAgent=new LaboratoryAgent(recoveryEngine,new LaboratoryWorkspace(ws,Path.Combine(root,"recovery-ops")))
-        {Modules=new(){ToolRecovery=true},ArchiveRoot=Path.Combine(root,"recovery-archive")};
+        {Modules=new(){InitialAnalysis=true,ToolRecovery=true},ArchiveRoot=Path.Combine(root,"recovery-archive")};
     Check(await recoveryAgent.RunAsync([new ChatMessage("user","Inspect workspace")],CancellationToken.None)=="Done","Recovery did not continue");
     bool HasRecovery(string body)=>J(body).GetProperty("messages").EnumerateArray().Any(m=>m.TryGetProperty("content",out var c)&&c.ValueKind==JsonValueKind.String&&c.GetString()!.Contains("Предыдущий вызов инструмента оборвался"));
     Check(HasRecovery(recoveryHandler.Work[1]),"Recovery instruction missing");

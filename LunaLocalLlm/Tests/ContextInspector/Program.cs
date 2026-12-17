@@ -167,6 +167,7 @@ try
     await StructuredChecks.Run(root);
     await UnicodeSerializationChecks.Run(root);
     await ReflectiveChecks.Run(root);
+    await ReflectiveHistoryChecks.Run(root);
     await ModularChecks.Run(root);
     EnvironmentTraversalChecks.Run(root);
 

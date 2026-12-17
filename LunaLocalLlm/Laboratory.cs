@@ -789,6 +789,7 @@ public sealed class LaboratoryAgent
                 catch(Exception error){active.Record("reflection-failed",new{error=error.GetType().Name,reflection.Plan});throw;}
                 messages.Clear();messages.AddRange(activeBase);
                 if(modules.WorkingMemory&&reflection.Version>0)messages.Add(new{role="user",content="Рабочая память:\n"+reflection.Plan});
+                if(modules.Context==ContextStrategy.FullHistory)messages.AddRange(reflection.AllHistory);
                 reflection.CycleHistory.Clear();reflection.Iterations=0;reflection.Cycle++;reflection.Pending=false;
                 if(reflection.Candidate!=null&&!modules.AutomaticCompletion)
                 {

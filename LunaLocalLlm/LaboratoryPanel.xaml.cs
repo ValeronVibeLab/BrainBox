@@ -38,6 +38,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
         LaboratoryEnvironmentPassport.Invalidate();
         LaboratoryDiagnostics.Log("Environment passport cache invalidated by user.");
     }
+    public event Action<int>? EvidenceIntervalChanged;
     public event Action<int>? ReflectiveIntervalChanged;
     void ReflectiveSettings_Click(object sender,RoutedEventArgs e)
     {
@@ -70,20 +71,25 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     }
     public LaboratoryPanel(){InitializeComponent();ApplyLanguage();}
     void ContextMode_Changed(object sender,SelectionChangedEventArgs e)
-    { if(agent!=null){agent.ContextMode=ContextModeBox.SelectedIndex==6?AgentContextMode.ReflectiveAgent:ContextModeBox.SelectedIndex==5?AgentContextMode.StructuredStateMemory:ContextModeBox.SelectedIndex==4?AgentContextMode.ProjectStateMemory:ContextModeBox.SelectedIndex==3?AgentContextMode.ActiveMemory:ContextModeBox.SelectedIndex==2?AgentContextMode.AdaptiveMemory:ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted;ContextSelectionChanged?.Invoke(agent.ContextMode.ToString(),ContextInspector.Enabled);} }
+    { if(agent!=null){agent.ContextMode=ContextModeBox.SelectedIndex==7?AgentContextMode.EvidenceBasedMemory:ContextModeBox.SelectedIndex==6?AgentContextMode.ReflectiveAgent:ContextModeBox.SelectedIndex==5?AgentContextMode.StructuredStateMemory:ContextModeBox.SelectedIndex==4?AgentContextMode.ProjectStateMemory:ContextModeBox.SelectedIndex==3?AgentContextMode.ActiveMemory:ContextModeBox.SelectedIndex==2?AgentContextMode.AdaptiveMemory:ContextModeBox.SelectedIndex==1?AgentContextMode.FullHistory:AgentContextMode.Compacted;ContextSelectionChanged?.Invoke(agent.ContextMode.ToString(),ContextInspector.Enabled);} }
     void ContextSettings_Click(object sender,RoutedEventArgs e)
     {
         if(agent==null)return;
+        bool evidence=agent.ContextMode==AgentContextMode.EvidenceBasedMemory;
         bool modular=agent.ContextMode==AgentContextMode.ReflectiveAgent;
         var dialog=new ContextSettingsWindow(agent.ContextMode,modular?MemoryModules.ContextInspector:ContextInspector.Enabled){Owner=Window.GetWindow(this)};
         WindowPlacementSettings.AttachAuxiliary(dialog,"context-settings");
         if(dialog.ShowDialog()!=true)return;
         if(modular){MemoryModules.ContextInspector=dialog.InspectorEnabled;agent.MemoryModules=MemoryModules;MemoryModulesChanged?.Invoke(MemoryModules);}
-        else ContextInspector.Enabled=dialog.InspectorEnabled;
+        else ContextInspector.Enabled=evidence||dialog.InspectorEnabled;
         ContextSelectionChanged?.Invoke(agent.ContextMode.ToString(),ContextInspector.Enabled);
         var args=new RoutedEventArgs();
         switch(dialog.SelectedAction)
         {
+            case "evidence":
+                var evidenceDialog=new ActiveReviewSettingsWindow(new(true,agent.EvidenceAnalysisInterval),true){Owner=Window.GetWindow(this),Title="Evidence-Based Memory — интервал"};
+                if(evidenceDialog.ShowDialog()==true){agent.EvidenceAnalysisInterval=evidenceDialog.Options.Interval;EvidenceIntervalChanged?.Invoke(agent.EvidenceAnalysisInterval);}
+                break;
             case "adaptive":AdaptiveSettings_Click(this,args);break;
             case "review":ReviewMemory_Click(this,args);break;
             case "revisions":Revisions_Click(this,args);break;
@@ -143,10 +149,10 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     }
     public void ApplyStartupContext(string? mode,bool inspector)
     {
-        ContextModeBox.SelectedIndex=mode switch{"ReflectiveAgent"=>6,"StructuredStateMemory"=>5,"ProjectStateMemory"=>4,"ActiveMemory"=>3,"AdaptiveMemory"=>2,"FullHistory"=>1,_=>0};
+        ContextModeBox.SelectedIndex=mode switch{"EvidenceBasedMemory"=>7,"ReflectiveAgent"=>6,"StructuredStateMemory"=>5,"ProjectStateMemory"=>4,"ActiveMemory"=>3,"AdaptiveMemory"=>2,"FullHistory"=>1,_=>0};
         ContextInspector.Enabled=inspector;
         if(agent!=null)agent.ContextMode=(AgentContextMode)ContextModeBox.SelectedIndex switch
-        {AgentContextMode.ReflectiveAgent=>AgentContextMode.ReflectiveAgent,AgentContextMode.StructuredStateMemory=>AgentContextMode.StructuredStateMemory,AgentContextMode.ProjectStateMemory=>AgentContextMode.ProjectStateMemory,AgentContextMode.ActiveMemory=>AgentContextMode.ActiveMemory,AgentContextMode.AdaptiveMemory=>AgentContextMode.AdaptiveMemory,AgentContextMode.FullHistory=>AgentContextMode.FullHistory,_=>AgentContextMode.Compacted};
+        {AgentContextMode.EvidenceBasedMemory=>AgentContextMode.EvidenceBasedMemory,AgentContextMode.ReflectiveAgent=>AgentContextMode.ReflectiveAgent,AgentContextMode.StructuredStateMemory=>AgentContextMode.StructuredStateMemory,AgentContextMode.ProjectStateMemory=>AgentContextMode.ProjectStateMemory,AgentContextMode.ActiveMemory=>AgentContextMode.ActiveMemory,AgentContextMode.AdaptiveMemory=>AgentContextMode.AdaptiveMemory,AgentContextMode.FullHistory=>AgentContextMode.FullHistory,_=>AgentContextMode.Compacted};
         ContextInspector.Enabled=inspector;
     }
     public string CurrentContextMode=>agent?.ContextMode.ToString()??"unknown";

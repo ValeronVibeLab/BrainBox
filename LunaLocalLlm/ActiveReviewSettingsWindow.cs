@@ -10,12 +10,12 @@ namespace LunaLocalLlm;
 public sealed class ActiveReviewSettingsWindow : Window
 {
     public ActiveReviewOptions Options {get;private set;}
-    public ActiveReviewSettingsWindow(ActiveReviewOptions options)
+    public ActiveReviewSettingsWindow(ActiveReviewOptions options,bool fixedEnabled=false)
     {
         Options=options.Normalize();
         Title="Active Memory Review";Width=390;Height=255;WindowStartupLocation=WindowStartupLocation.CenterOwner;
         var panel=new StackPanel{Margin=new Thickness(16)};
-        var enabled=new CheckBox{Content="Периодический самоанализ",IsChecked=Options.Enabled};
+        var enabled=new CheckBox{Content="Периодический самоанализ",IsChecked=Options.Enabled,IsEnabled=!fixedEnabled};
         var interval=new TextBox{Text=Options.Interval.ToString(),Width=90,HorizontalAlignment=System.Windows.HorizontalAlignment.Left};
         panel.Children.Add(enabled);
         panel.Children.Add(new TextBlock{Text="Интервал рабочих операций",Margin=new Thickness(0,12,0,3)});

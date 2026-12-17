@@ -105,6 +105,11 @@ public static class LaboratoryPathResolver
 public sealed record LaboratoryToolResult(string Text,string Target,string? Before=null,string? After=null,bool IsError=false,string? Status=null)
 {
     public LaboratoryToolOutcome? ExplicitOutcome { get; init; }
+    public string? SourcePath { get; init; }
+    public string? DestinationPath { get; init; }
+    public string? PythonVersion { get; init; }
+    public string? PythonInterpreter { get; init; }
+    public IReadOnlyDictionary<string,string>? PythonPackages { get; init; }
     public TestRunSummary? TestSummary { get; init; }
     public int? ExitCode { get; init; }
     public string? ResolvedPath { get; init; }

@@ -62,6 +62,11 @@ public sealed class ReflectivePlan
         new{type="function",function=new{name="memory_read",description="Читает индекс, раздел или запись общей памяти.",parameters=new{type="object",properties=new{section=new{type="string"},id=new{type="string"}},additionalProperties=false}}},
         new{type="function",function=new{name="memory_write",description="Создаёт или обновляет запись общей памяти. Укажи section и необязательный id, затем text или field и value.",parameters=new{type="object",properties=new{section=new{type="string"},id=new{type="string"},text=new{type="string"},field=new{type="string"},value=new{}},additionalProperties=false}}}
     };
+    public void AcceptEvidence(string document)
+    {
+        Document=JsonNode.Parse(document)!.AsObject();
+        Plan=document;Version++;Pending=false;
+    }
     public string Plan {get;private set;}="";
     public int Version {get;private set;}
     public int WorkOperations {get;set;}

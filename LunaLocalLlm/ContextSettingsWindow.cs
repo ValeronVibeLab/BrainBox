@@ -32,6 +32,7 @@ internal sealed class ContextSettingsWindow : Window
         }
         Heading("Выбранный режим");
         Description(mode switch{
+            AgentContextMode.EvidenceBasedMemory=>"Подтверждённые факты из результатов операций, гипотезы и намерения модели.",
             AgentContextMode.Compacted=>"Последние действия и краткая память о предыдущих.",
             AgentContextMode.FullHistory=>"Вся история задачи до заполнения контекстного окна.",
             AgentContextMode.AdaptiveMemory=>"Периодически обновляемая рабочая память.",
@@ -39,10 +40,11 @@ internal sealed class ContextSettingsWindow : Window
             AgentContextMode.ProjectStateMemory=>"Исходное и текущее состояние проекта.",
             AgentContextMode.StructuredStateMemory=>"Рабочая память по разделам и изменениям состояния.",
             _=>"Настраиваемая стратегия контекста и модули памяти."});
+        if(mode==AgentContextMode.EvidenceBasedMemory){inspector.IsChecked=true;inspector.IsEnabled=false;Action("Интервал анализа","evidence");}
         if(mode==AgentContextMode.AdaptiveMemory){Action("Параметры Adaptive Memory","adaptive");Action("Пересмотреть память","review");Action("Редакции памяти","revisions");}
         if(mode==AgentContextMode.ActiveMemory){Action("Параметры самоанализа","active");}
         if(mode==AgentContextMode.ReflectiveAgent)Action("Настроить модули памяти","modules");
-        Heading("Диагностика");inspector.IsChecked=inspect;body.Children.Add(inspector);
+        Heading("Диагностика");inspector.IsChecked=mode==AgentContextMode.EvidenceBasedMemory||inspect;body.Children.Add(inspector);
         Description("Сохраняет фактические запросы и ответы в папке диагностики.");
         Action("Открыть папку контекста","folder");Action("Очистить снимки","clear");
         Heading("Общие параметры");Action("Лимиты агента","limits");Action("Обновить паспорт окружения","environment");

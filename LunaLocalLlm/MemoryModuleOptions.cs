@@ -29,7 +29,7 @@ public sealed class MemoryModuleOptions
         ["Tools"]=true,["Dependencies"]=false,["Progress"]=false,["Experience"]=false,
         ["Completion Criteria"]=false,["Next Action"]=false,["Notes"]=false
     };
-    public IReadOnlyList<string> Validate()
+    public IReadOnlyList<string> Validate(bool evidencePreset=false)
     {
         var errors=new List<string>();
         Sections=new Dictionary<string,bool>(Sections??new(),StringComparer.OrdinalIgnoreCase);
@@ -39,7 +39,7 @@ public sealed class MemoryModuleOptions
         if(StructuredMemory&&!WorkingMemory)errors.Add("Разделы памяти требуют включённой рабочей памяти.");
         if(StateTracking&&!StructuredMemory)errors.Add("Отслеживание состояний требует разделов памяти.");
         if((InitialAnalysis||PeriodicAnalysis||AnalysisAfterError||AnalysisOnRepetition||AnalysisBeforeCompletion)&&!WorkingMemory)errors.Add("Самоанализ требует включённой рабочей памяти.");
-        if((PeriodicAnalysis||AnalysisAfterError||AnalysisOnRepetition||AnalysisBeforeCompletion)&&!InitialAnalysis)errors.Add("Дополнительный самоанализ требует первоначального анализа.");
+        if(!evidencePreset&&(PeriodicAnalysis||AnalysisAfterError||AnalysisOnRepetition||AnalysisBeforeCompletion)&&!InitialAnalysis)errors.Add("Дополнительный самоанализ требует первоначального анализа.");
         if(AnalysisOnRepetition&&!RepetitionControl)errors.Add("Анализ при повторении требует контроля повторений.");
         if(RepetitionControl&&!HistoryArchive)errors.Add("Контроль повторений требует архива действий.");
         if(!StructuredMemory&&Sections.Where(x=>x.Value).Any(x=>x.Key is not ("Knowledge" or "Progress" or "Completion Criteria" or "Next Action")))errors.Add("Дополнительные разделы требуют структурированной памяти.");

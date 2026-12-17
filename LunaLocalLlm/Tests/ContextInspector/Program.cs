@@ -7,6 +7,7 @@ if(Environment.GetEnvironmentVariable("BRAINBOX_REAL_REFLECTIVE")=="1"){await Re
 
 var root=Path.Combine(Path.GetTempPath(),"BrainBox-ContextInspector-"+Guid.NewGuid().ToString("N"));
 var workspace=Path.Combine(root,"workspace");Directory.CreateDirectory(workspace);
+await EvidenceChecks.Run(root);
 var snapshots=Path.Combine(root,"snapshots");
 ContextInspector.TestDirectory=snapshots;ContextInspector.Enabled=true;
 var supplements=new LaboratorySupplementQueue();

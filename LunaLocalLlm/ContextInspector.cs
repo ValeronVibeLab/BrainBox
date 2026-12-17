@@ -87,7 +87,7 @@ internal sealed class ContextSnapshot
     {
         SaveBody("response.json",bytes);
         JsonNode? root=null;try{root=JsonNode.Parse(bytes);}catch{}
-        ContextInspector.Save(Path.Combine(folder,"transport.json"),new{http_status=status,elapsed_ms=elapsed,usage=root?["usage"],timings=root?["timings"],tokens_cached=root?["tokens_cached"],metric_note="Server-reported fields; null means unavailable. Elapsed includes HTTP round trip."});
+        ContextInspector.Save(Path.Combine(folder,"transport.json"),new{http_status=status,elapsed_ms=elapsed,usage=root?["usage"],timings=root?["timings"],tokens_cached=root?["tokens_cached"],cache_n=(root?["timings"] as JsonObject)?["cache_n"],prompt_n=(root?["timings"] as JsonObject)?["prompt_n"],prompt_ms=(root?["timings"] as JsonObject)?["prompt_ms"],inspector_save_count=Interlocked.Read(ref ContextInspector.SaveCount),inspector_save_ms=Interlocked.Read(ref ContextInspector.TotalSaveMilliseconds),metric_note="Server-reported fields; null means unavailable. Elapsed includes HTTP round trip."});
     }
     public void Failure(string type,long elapsed)=>ContextInspector.Save(Path.Combine(folder,"transport.json"),new{error_type=type,elapsed_ms=elapsed});
     void SaveBody(string file,byte[] bytes)

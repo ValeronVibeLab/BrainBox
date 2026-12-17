@@ -445,7 +445,7 @@ if(!MicrosoftRuntimeRequirement.IsCompatibleInstalledRuntime())BrainBoxDialog.Sh
         displayTimer.Tick+=(_,_)=>FlushDisplay();displayTimer.Start();
         try
         {
-            var messages=await server.BuildContextAsync(activeChat.Messages,HistoryCheck.IsChecked==true,chatStore.SystemInstructions,activeChat.Instructions,gen.Token);
+            var messages=laboratoryRequest&&laboratory.ContextMode==AgentContextMode.FullHistory?InstructionComposer.FullDevelopmentHistory(activeChat.Messages,HistoryCheck.IsChecked==true,chatStore.SystemInstructions,activeChat.Instructions):await server.BuildContextAsync(activeChat.Messages,HistoryCheck.IsChecked==true,chatStore.SystemInstructions,activeChat.Instructions,gen.Token);
             var speechEnabled=VoiceCheck.IsChecked==true;
             if(speechEnabled){try{tts.CleanResponseText=appPreferences.ResponseProcessing.CleanTextForSpeech;await tts.StartAsync(gen.Token);tts.BeginSpeech(gen.Token);}catch(Exception error){speechEnabled=false;VoiceCheck.IsChecked=false;tts.Stop();AudioDiagnostics.Log($"Lira startup failed: {error.Message}");BrainBoxDialog.Show(this,AppText.Pick("Озвучка","Voice"),AppText.Pick("Озвучка недоступна","Voice unavailable"),error.Message,BrainBoxDialogKind.Warning);}}
             if(laboratoryRequest)

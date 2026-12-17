@@ -15,6 +15,7 @@ public sealed class AppPreferences
     public bool LaboratoryFullAccessEnabled { get; set; }
     public bool LaboratoryRestrictToWorkspace { get; set; } = true;
     public AgentExecutionOptions AgentExecution {get;set;}=new();
+    public AgentModuleSettings AgentModules {get;set;}=new();
     public string? DevelopmentWorkspacePath { get; set; }
     public string Language { get; set; } = "ru";
     public ResponseProcessingPreferences ResponseProcessing { get; set; } = new();

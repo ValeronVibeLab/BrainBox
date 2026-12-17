@@ -75,9 +75,38 @@ try{await agent.RunAsync([new ChatMessage("user","cancel")],cancelled.Token);thr
 catch(OperationCanceledException){}
 Console.WriteLine($"PASS: initial analysis, {handler.Work.Count} work requests, full history, rejection, repeat observation, cancellation, {files.Length} exact snapshots. {root}");
 
+var defaults=new AgentModuleSettings();
+Check(defaults.InitialAnalysis&&!defaults.PeriodicAnalysis&&defaults.AnalysisInterval==5&&defaults.TaskObservation&&!defaults.ToolRecovery&&defaults.EvidenceObservation,"Module defaults");
+Check(!defaults.ReviewDue(100),"Disabled review");
+defaults.PeriodicAnalysis=true;
+Check(!defaults.ReviewDue(4)&&defaults.ReviewDue(5),"Review interval");
+Check(!LaboratoryToolRecovery.ShouldRetry(true,"length",0,true,true,false,1000),"Recovery repeated");
+Check(!LaboratoryToolRecovery.ShouldRetry(true,"stop",0,true,false,false,1000),"Normal answer retried");
+Check(!LaboratoryToolRecovery.ShouldRetry(true,"length",0,true,false,true,1000),"Cancellation retried");
+Check(LaboratoryToolRecovery.ShouldRetry(true,"length",0,true,false,false,1000),"Recovery missing");
+var observed=new AgentEvidenceObserver();var operation=Guid.NewGuid();
+observed.Observe(operation,"run_process",new LaboratoryToolResult("failed",".",IsError:true){ExitCode=0,TestSummary=new(TestRunStatus.Failed)});
+Check(observed.Facts.All(f=>f.OperationId==operation&&f.Source=="run_process"),"Fact provenance");
+Check(observed.Facts.Any(f=>f.Contradictions.Length>0),"Exit zero contradiction");
+foreach(bool fail in new[]{false,true})
+{
+    using var reviewHandler=new BaselineScript{FailReview=fail};
+    using var reviewHttp=new HttpClient(reviewHandler){BaseAddress=new Uri("http://localhost")};
+    var reviewEngine=new HybridModelEngine();reviewEngine.UseDiagnosticClient(reviewHttp);
+    var reviewAgent=new LaboratoryAgent(reviewEngine,new LaboratoryWorkspace(ws,Path.Combine(root,"review-ops")))
+        {Modules=new(){PeriodicAnalysis=true,AnalysisInterval=5},ArchiveRoot=Path.Combine(root,"review-archive")};
+    Check(await reviewAgent.RunAsync([new ChatMessage("user","Inspect workspace")],CancellationToken.None)=="Done","Review stopped task");
+    Check(reviewHandler.Analysis==2,"Review not scheduled after five groups");
+    var post=J(reviewHandler.Work[5]).GetProperty("messages").EnumerateArray().ToArray();
+    Check(post.Count(m=>m.GetProperty("role").GetString()=="tool")==5,"Review lost full history");
+    Check(post.Count(m=>m.TryGetProperty("content",out var c)&&c.ValueKind==JsonValueKind.String&&c.GetString()!.StartsWith("Рабочая память:"))==1,"Duplicate plan");
+}
+Console.WriteLine("PASS: module defaults, recovery guards, evidence provenance, periodic success/failure, full history.");
+
 sealed class BaselineScript:HttpMessageHandler
 {
     public int Analysis;
+    public bool FailReview;
     public List<string> Work=[];public List<string> Bodies=[];
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
     {
@@ -88,7 +117,7 @@ sealed class BaselineScript:HttpMessageHandler
         using var doc=JsonDocument.Parse(body);
         object message;
         if(!doc.RootElement.TryGetProperty("tools",out _))
-        {Analysis++;message=new{role="assistant",content="{\"project\":[],\"tools\":[]}"};}
+        {Analysis++;message=new{role="assistant",content=FailReview&&Analysis>1?"invalid":"{\"project\":[],\"tools\":[]}"};}
         else
         {
             Work.Add(body);int n=Work.Count;

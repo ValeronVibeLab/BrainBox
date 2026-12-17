@@ -19,6 +19,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public event Action? StopTaskRequested;
 
     public event Action<AgentExecutionOptions>? ExecutionOptionsChanged;
+    public event Action<AgentModuleSettings>? ModulesChanged;
     void ExecutionOptions_Click(object sender,RoutedEventArgs e)
     {
         if(agent==null)return;
@@ -33,10 +34,11 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public LaboratoryPanel(){InitializeComponent();ApplyLanguage();}
     void ContextSettings_Click(object sender,RoutedEventArgs e)
     {
-        var dialog=new ContextSettingsWindow(ContextInspector.Enabled){Owner=Window.GetWindow(this)};
+        var dialog=new ContextSettingsWindow(ContextInspector.Enabled,agent?.Modules){Owner=Window.GetWindow(this)};
         WindowPlacementSettings.AttachAuxiliary(dialog,"context-settings");
         if(dialog.ShowDialog()!=true)return;
         ContextInspector.Enabled=dialog.InspectorEnabled;
+        if(agent!=null){agent.Modules=dialog.Modules;ModulesChanged?.Invoke(dialog.Modules);}
         ContextSelectionChanged?.Invoke("ModularFullHistory",ContextInspector.Enabled);
         var args=new RoutedEventArgs();
         switch(dialog.SelectedAction)

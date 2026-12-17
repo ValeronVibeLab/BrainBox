@@ -18,7 +18,7 @@ public sealed class LaboratoryProcessRunner
     static readonly HashSet<string> TrustedCommands=new(StringComparer.OrdinalIgnoreCase){"python","python.exe","python3","python3.exe","py","py.exe","dotnet","dotnet.exe","node","node.exe","uv","uv.exe"};
     string rootPath;
     readonly ConcurrentDictionary<int,RunningProcess> running=new();
-    sealed record RunningProcess(Process Process,BoundedTextBuffer Stdout,BoundedTextBuffer Stderr,DateTime Started);
+    sealed record RunningProcess(Process Process,BoundedTextBuffer Stdout,BoundedTextBuffer Stderr,DateTime Started,Task Pumps);
     public LaboratoryProcessRunner(string rootPath)=>this.rootPath=Path.GetFullPath(rootPath);
     public void SetRootPath(string path)=>rootPath=Path.GetFullPath(path);
 
@@ -38,22 +38,26 @@ public sealed class LaboratoryProcessRunner
             permissionDecision=approved?"ApprovedByUser":"DeniedByUser";
             if(!approved)return new LaboratoryToolResult("EXECUTION_DENIED: пользователь не разрешил запуск процесса.",request.DisplayCommand,IsError:true,Status:"Denied"){PermissionDecision=permissionDecision,ResolvedPath=resolvedExecutable,WorkingDirectory=workingDirectory};
         }
-        var startInfo=new ProcessStartInfo{FileName=resolvedExecutable,WorkingDirectory=workingDirectory,UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,CreateNoWindow=true};foreach(var argument in commandArguments)startInfo.ArgumentList.Add(argument);
-        if(Path.GetFileNameWithoutExtension(resolvedExecutable).Equals("python",StringComparison.OrdinalIgnoreCase)||Path.GetFileNameWithoutExtension(resolvedExecutable).Equals("py",StringComparison.OrdinalIgnoreCase)){startInfo.Environment["PYTHONUTF8"]="1";startInfo.Environment["PYTHONIOENCODING"]="utf-8";}
+        var startInfo=new ProcessStartInfo{FileName=resolvedExecutable,WorkingDirectory=workingDirectory,UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true};foreach(var argument in commandArguments)startInfo.ArgumentList.Add(argument);
+        startInfo.Environment["PYTHONUTF8"]="1";startInfo.Environment["PYTHONIOENCODING"]="utf-8";
         RefreshPath(startInfo);
         if(arguments.TryGetProperty("environment",out var environment)&&environment.ValueKind==JsonValueKind.Object)foreach(var entry in environment.EnumerateObject())if(entry.Value.ValueKind==JsonValueKind.String)startInfo.Environment[entry.Name]=entry.Value.GetString();
-        var process=new Process{StartInfo=startInfo,EnableRaisingEvents=true};var stdout=new BoundedTextBuffer();var stderr=new BoundedTextBuffer();process.OutputDataReceived+=(_,e)=>stdout.AppendLine(e.Data);process.ErrorDataReceived+=(_,e)=>stderr.AppendLine(e.Data);var clock=Stopwatch.StartNew();
+        Encoding encoding;
+        try{encoding=ResolveEncoding(Optional(arguments,"output_encoding")??"utf-8");}
+        catch(InvalidOperationException error){return new("ERROR: "+error.Message,request.DisplayCommand,IsError:true,Status:"InvalidArguments");}
+        var process=new Process{StartInfo=startInfo,EnableRaisingEvents=true};var stdout=new BoundedTextBuffer();var stderr=new BoundedTextBuffer();var clock=Stopwatch.StartNew();
+        Task pumps=Task.CompletedTask;
         try
         {
-            if(!process.Start()){stdout.Close();stderr.Close();process.Dispose();return new LaboratoryToolResult("ERROR: process did not start",request.DisplayCommand,IsError:true,Status:"Failed"){ExplicitOutcome=LaboratoryToolOutcome.Failed,ResolvedPath=resolvedExecutable,WorkingDirectory=workingDirectory,PermissionDecision=permissionDecision,ExecutionDurationMilliseconds=clock.ElapsedMilliseconds};}process.BeginOutputReadLine();process.BeginErrorReadLine();
+            if(!process.Start()){stdout.Close();stderr.Close();process.Dispose();return new LaboratoryToolResult("ERROR: process did not start",request.DisplayCommand,IsError:true,Status:"Failed"){ExplicitOutcome=LaboratoryToolOutcome.Failed,ResolvedPath=resolvedExecutable,WorkingDirectory=workingDirectory,PermissionDecision=permissionDecision,ExecutionDurationMilliseconds=clock.ElapsedMilliseconds};}pumps=Task.WhenAll(stdout.PumpAsync(process.StandardOutput.BaseStream,encoding),stderr.PumpAsync(process.StandardError.BaseStream,encoding));
             var background=arguments.TryGetProperty("background",out var bg)&&bg.ValueKind==JsonValueKind.True;
             if(Optional(arguments,"stdin") is { } input){await process.StandardInput.WriteAsync(input.AsMemory(),cancellationToken).ConfigureAwait(false);await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);}
-            if(background){running[process.Id]=new(process,stdout,stderr,DateTime.UtcNow);return new LaboratoryToolResult($"STARTED: pid={process.Id}",request.DisplayCommand,Status:"Running"){ExplicitOutcome=LaboratoryToolOutcome.Running,WorkingDirectory=workingDirectory,ResolvedPath=resolvedExecutable,PermissionDecision=permissionDecision,ExecutionDurationMilliseconds=clock.ElapsedMilliseconds};}
+            if(background){running[process.Id]=new(process,stdout,stderr,DateTime.UtcNow,pumps);return new LaboratoryToolResult($"STARTED: pid={process.Id}",request.DisplayCommand,Status:"Running"){ExplicitOutcome=LaboratoryToolOutcome.Running,WorkingDirectory=workingDirectory,ResolvedPath=resolvedExecutable,PermissionDecision=permissionDecision,ExecutionDurationMilliseconds=clock.ElapsedMilliseconds};}
             process.StandardInput.Close();
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));using var linked=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,timeout.Token);
             try{await process.WaitForExitAsync(linked.Token).ConfigureAwait(false);}
-            catch(OperationCanceledException){KillTree(process);await DrainAfterKill(process).ConfigureAwait(false);stdout.Close();stderr.Close();var timedOut=timeout.IsCancellationRequested&&!cancellationToken.IsCancellationRequested;var stopped=Result(request,stdout,stderr,null,clock.Elapsed,timedOut?"TimedOut":"Cancelled",true,timedOut?$"TIMEOUT: процесс остановлен через {timeoutSeconds} с.":"CANCELLED: процесс остановлен пользователем.") with{PermissionDecision=permissionDecision};process.Dispose();return stopped;}
-            process.WaitForExit();stdout.Close();stderr.Close();var completed=Result(request,stdout,stderr,process.ExitCode,clock.Elapsed,process.ExitCode==0?"Succeeded":"Failed",process.ExitCode!=0,null) with{PermissionDecision=permissionDecision};process.Dispose();return completed;
+            catch(OperationCanceledException){KillTree(process);await DrainAfterKill(process).ConfigureAwait(false);await DrainPumps(pumps);stdout.Close();stderr.Close();var timedOut=timeout.IsCancellationRequested&&!cancellationToken.IsCancellationRequested;var stopped=Result(request,stdout,stderr,null,clock.Elapsed,timedOut?"TimedOut":"Cancelled",true,timedOut?$"TIMEOUT: процесс остановлен через {timeoutSeconds} с.":"CANCELLED: процесс остановлен пользователем.") with{PermissionDecision=permissionDecision};process.Dispose();return stopped;}
+            process.WaitForExit();await pumps;stdout.Close();stderr.Close();var completed=Result(request,stdout,stderr,process.ExitCode,clock.Elapsed,process.ExitCode==0?"Succeeded":"Failed",process.ExitCode!=0,null) with{PermissionDecision=permissionDecision};process.Dispose();return completed;
         }
         catch(Win32Exception error){KillTree(process);stdout.Close();stderr.Close();process.Dispose();return Result(request,stdout,stderr,null,clock.Elapsed,"NotFound",true,$"LAUNCH_ERROR: {error.GetType().Name} (0x{error.HResult:X8}): {error.Message}") with{ExplicitOutcome=LaboratoryToolOutcome.NotFound,PermissionDecision=permissionDecision,ExceptionType=error.GetType().FullName,ExceptionHResult=error.HResult,DiagnosticDetail=error.ToString()};}
         catch(Exception error){KillTree(process);stdout.Close();stderr.Close();process.Dispose();return Result(request,stdout,stderr,null,clock.Elapsed,"Failed",true,$"ERROR: {error.GetType().Name} (0x{error.HResult:X8}): {error.Message}") with{PermissionDecision=permissionDecision,ExceptionType=error.GetType().FullName,ExceptionHResult=error.HResult,DiagnosticDetail=error.ToString()};}
@@ -61,7 +65,7 @@ public sealed class LaboratoryProcessRunner
     public LaboratoryToolResult Status(JsonElement args)
     {
         var id=Pid(args);if(!running.TryGetValue(id,out var item))return new LaboratoryToolResult("ERROR: unknown process",id.ToString(),IsError:true,Status:"NotFound"){ExplicitOutcome=LaboratoryToolOutcome.NotFound};
-        var exited=item.Process.HasExited;if(exited){item.Process.WaitForExit();item.Stdout.Close();item.Stderr.Close();}var failed=exited&&item.Process.ExitCode!=0;var code=exited?item.Process.ExitCode:(int?)null;return new LaboratoryToolResult($"PID: {id}\nSTATUS: {(exited?"Exited":"Running")}\nEXIT_CODE: {(exited?code!.Value.ToString():"pending")}",id.ToString(),IsError:failed,Status:exited?(failed?"Failed":"Succeeded"):"Running"){ExitCode=code,ExplicitOutcome=exited?(failed?LaboratoryToolOutcome.Failed:LaboratoryToolOutcome.Success):LaboratoryToolOutcome.Running,StateChanged=null};
+        var exited=item.Process.HasExited;if(exited){item.Process.WaitForExit();item.Pumps.GetAwaiter().GetResult();item.Stdout.Close();item.Stderr.Close();}var failed=exited&&item.Process.ExitCode!=0;var code=exited?item.Process.ExitCode:(int?)null;return new LaboratoryToolResult($"PID: {id}\nSTATUS: {(exited?"Exited":"Running")}\nEXIT_CODE: {(exited?code!.Value.ToString():"pending")}",id.ToString(),IsError:failed,Status:exited?(failed?"Failed":"Succeeded"):"Running"){ExitCode=code,ExplicitOutcome=exited?(failed?LaboratoryToolOutcome.Failed:LaboratoryToolOutcome.Success):LaboratoryToolOutcome.Running,StateChanged=null};
     }
     public LaboratoryToolResult Output(JsonElement args)
     {
@@ -76,9 +80,9 @@ public sealed class LaboratoryProcessRunner
     public async Task<LaboratoryToolResult> StopAsync(JsonElement args)
     {
         var id=Pid(args);if(!running.TryRemove(id,out var item))return new LaboratoryToolResult("ERROR: unknown process",id.ToString(),IsError:true,Status:"NotFound"){ExplicitOutcome=LaboratoryToolOutcome.NotFound};
-        KillTree(item.Process);await DrainAfterKill(item.Process);item.Stdout.Close();item.Stderr.Close();item.Process.Dispose();return new LaboratoryToolResult("OK: process stopped",id.ToString(),Status:"Cancelled"){ExplicitOutcome=LaboratoryToolOutcome.Cancelled,StateChanged=null};
+        KillTree(item.Process);await DrainAfterKill(item.Process);await DrainPumps(item.Pumps);item.Stdout.Close();item.Stderr.Close();item.Process.Dispose();return new LaboratoryToolResult("OK: process stopped",id.ToString(),Status:"Cancelled"){ExplicitOutcome=LaboratoryToolOutcome.Cancelled,StateChanged=null};
     }
-    public void StopAll(){foreach(var id in running.Keys)if(running.TryRemove(id,out var item)){KillTree(item.Process);try{item.Process.WaitForExit(3000);}catch{}item.Stdout.Close();item.Stderr.Close();item.Process.Dispose();}}
+    public void StopAll(){foreach(var id in running.Keys)if(running.TryRemove(id,out var item)){KillTree(item.Process);try{item.Process.WaitForExit(3000);item.Pumps.Wait(3000);}catch{}item.Stdout.Close();item.Stderr.Close();item.Process.Dispose();}}
     static int Pid(JsonElement args)=>args.TryGetProperty("pid",out var value)&&value.TryGetInt32(out var id)?id:throw new InvalidOperationException("pid is required");
     static void RefreshPath(ProcessStartInfo info)
     {
@@ -152,6 +156,12 @@ public sealed class LaboratoryProcessRunner
     {
         var outText=stdout.ToString();var errText=stderr.ToString();var text=new StringBuilder();if(prefix!=null)text.AppendLine(prefix);text.AppendLine($"COMMAND: {request.DisplayCommand}").AppendLine($"RESOLVED_EXECUTABLE: {request.ResolvedExecutable??request.Executable}").AppendLine($"WORKING_DIRECTORY: {request.WorkingDirectory}").AppendLine($"STATUS: {status}").AppendLine($"EXIT_CODE: {(exitCode?.ToString()??"not available")}").AppendLine($"DURATION_MS: {elapsed.TotalMilliseconds:0}").AppendLine($"STDOUT_FILE: {stdout.FullOutputPath}").AppendLine($"STDERR_FILE: {stderr.FullOutputPath}").AppendLine("STDOUT:").AppendLine(outText).AppendLine("STDERR:").Append(errText);return new LaboratoryToolResult(text.ToString().TrimEnd(),request.DisplayCommand,IsError:error,Status:status){ExitCode=exitCode,ResolvedPath=request.ResolvedExecutable,WorkingDirectory=request.WorkingDirectory,StandardOutput=outText,StandardError=errText,StandardOutputReference=stdout.FullOutputPath,StandardErrorReference=stderr.FullOutputPath,ErrorKind=error?status.ToLowerInvariant():null,ExecutionDurationMilliseconds=(long)elapsed.TotalMilliseconds,ExplicitOutcome=status switch{"Succeeded"=>LaboratoryToolOutcome.Success,"TimedOut"=>LaboratoryToolOutcome.TimedOut,"Cancelled"=>LaboratoryToolOutcome.Cancelled,_=>LaboratoryToolOutcome.Failed}};
     }
+    static Encoding ResolveEncoding(string name)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        return name.ToLowerInvariant() switch {"utf-8" or "utf8"=>new UTF8Encoding(false,false),"windows-1251" or "cp1251"=>Encoding.GetEncoding(1251),"cp866" or "ibm866"=>Encoding.GetEncoding(866),_=>throw new InvalidOperationException("output_encoding must be utf-8, windows-1251 or cp866")};
+    }
+    static async Task DrainPumps(Task pumps){try{await pumps.WaitAsync(TimeSpan.FromSeconds(3));}catch{}}
     static void KillTree(Process process){try{if(!process.HasExited)process.Kill(true);}catch{}}
     static async Task DrainAfterKill(Process process){try{await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);}catch{}}
     static string Required(JsonElement root,string name)=>root.TryGetProperty(name,out var value)&&value.ValueKind==JsonValueKind.String?value.GetString()??string.Empty:throw new InvalidOperationException($"parameter '{name}' is required");
@@ -159,16 +169,29 @@ public sealed class LaboratoryProcessRunner
     static int? OptionalInt(JsonElement root,string name)=>root.TryGetProperty(name,out var value)&&value.TryGetInt32(out var result)?result:null;
     sealed class BoundedTextBuffer
     {
-        readonly StringBuilder beginning=new();readonly StringBuilder tail=new();readonly object gate=new();readonly StreamWriter writer;long consumedBytes;bool closed;
+        readonly StringBuilder beginning=new();readonly StringBuilder tail=new();readonly object gate=new();readonly StreamWriter writer;readonly FileStream raw;long consumedBytes;bool closed;const int RawLimit=16*1024*1024;
         public string FullOutputPath {get;}
         public BoundedTextBuffer()
         {
             var folder=Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","ProcessOutput");Directory.CreateDirectory(folder);
             FullOutputPath=Path.Combine(folder,$"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.log");
+            raw=new FileStream(FullOutputPath+".raw",FileMode.CreateNew,FileAccess.Write,FileShare.Read);
             writer=new StreamWriter(new FileStream(FullOutputPath,FileMode.CreateNew,FileAccess.Write,FileShare.ReadWrite),new UTF8Encoding(false)){AutoFlush=true};
         }
+        public async Task PumpAsync(Stream input,Encoding encoding)
+        {
+            var decoder=encoding.GetDecoder();var bytes=new byte[8192];var chars=new char[encoding.GetMaxCharCount(bytes.Length)];
+            int count;
+            while((count=await input.ReadAsync(bytes.AsMemory()))>0)
+            {
+                lock(gate){if(closed)return;int remaining=RawLimit-(int)raw.Length;if(remaining>0)raw.Write(bytes,0,Math.Min(remaining,count));}
+                int n=decoder.GetChars(bytes,0,count,chars,0,false);AppendText(chars.AsSpan(0,n).ToString());
+            }
+            int final=decoder.GetChars(Array.Empty<byte>(),0,0,chars,0,true);AppendText(chars.AsSpan(0,final).ToString());
+        }
+        void AppendText(string value){lock(gate){if(!closed)writer.Write(value);}}
         public void AppendLine(string? value){if(value==null)return;lock(gate){if(closed)return;var addition=value+Environment.NewLine;writer.Write(addition);if(beginning.Length<32_000)beginning.Append(addition.AsSpan(0,Math.Min(32_000-beginning.Length,addition.Length)));tail.Append(addition);if(tail.Length>32_000)tail.Remove(0,tail.Length-32_000);}}
-        public void Close(){lock(gate){if(closed)return;closed=true;writer.Dispose();}}
+        public void Close(){lock(gate){if(closed)return;closed=true;writer.Dispose();raw.Dispose();}}
         public override string ToString(){lock(gate){return File.ReadAllText(FullOutputPath);}}
         public string TakeNew(){lock(gate){if(!closed)writer.Flush();using var stream=new FileStream(FullOutputPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);stream.Position=consumedBytes;var bytes=new byte[Math.Min(8_000,(int)Math.Min(int.MaxValue,stream.Length-consumedBytes))];var count=stream.Read(bytes,0,bytes.Length);while(count>0){try{var value=new UTF8Encoding(false,true).GetString(bytes,0,count);consumedBytes+=count;return value;}catch(DecoderFallbackException){count--;}}return string.Empty;}}
     }

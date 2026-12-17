@@ -2,10 +2,10 @@ namespace LunaLocalLlm;
 
 public sealed class AgentModuleSettings
 {
-    public bool InitialAnalysis {get;set;}=true;
+    public bool InitialAnalysis {get;set;}
     public bool PeriodicAnalysis {get;set;}
-    public int AnalysisInterval {get;set;}=5;
-    public bool TaskObservation {get;set;}=true;
+    public int AnalysisInterval {get;set;}=10;
+    public bool TaskObservation {get;set;}
     public bool ToolRecovery {get;set;}
     public bool EvidenceObservation {get;set;}=true;
     public int EffectiveInterval=>Math.Clamp(AnalysisInterval,1,1000);

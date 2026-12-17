@@ -76,9 +76,10 @@ catch(OperationCanceledException){}
 Console.WriteLine($"PASS: initial analysis, {handler.Work.Count} work requests, full history, rejection, repeat observation, cancellation, {files.Length} exact snapshots. {root}");
 
 var defaults=new AgentModuleSettings();
-Check(defaults.InitialAnalysis&&!defaults.PeriodicAnalysis&&defaults.AnalysisInterval==5&&defaults.TaskObservation&&!defaults.ToolRecovery&&defaults.EvidenceObservation,"Module defaults");
+Check(!defaults.InitialAnalysis&&!defaults.PeriodicAnalysis&&defaults.AnalysisInterval==10&&!defaults.TaskObservation&&!defaults.ToolRecovery&&defaults.EvidenceObservation,"Module defaults");
 Check(!defaults.ReviewDue(100),"Disabled review");
 defaults.PeriodicAnalysis=true;
+defaults.AnalysisInterval=5;
 Check(!defaults.ReviewDue(4)&&defaults.ReviewDue(5),"Review interval");
 Check(!LaboratoryToolRecovery.ShouldRetry(true,"length",0,true,true,false,1000),"Recovery repeated");
 Check(!LaboratoryToolRecovery.ShouldRetry(true,"stop",0,true,false,false,1000),"Normal answer retried");

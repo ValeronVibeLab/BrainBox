@@ -10,13 +10,13 @@ public sealed class AppPreferences
     public bool StartupContextInspector {get;set;}=true;
     public string? LastModelPath { get; set; }
     public bool HistoryEnabled { get; set; } = true;
-    public bool VoiceEnabled { get; set; } = true;
+    public bool VoiceEnabled { get; set; }
     public bool LaboratoryToolsEnabled { get; set; } = true;
-    public bool LaboratoryFullAccessEnabled { get; set; }
-    public bool LaboratoryRestrictToWorkspace { get; set; } = true;
+    public bool LaboratoryFullAccessEnabled { get; set; } = true;
+    public bool LaboratoryRestrictToWorkspace { get; set; }
     public AgentExecutionOptions AgentExecution {get;set;}=new();
     public AgentModuleSettings AgentModules {get;set;}=new();
-    public string? DevelopmentWorkspacePath { get; set; }
+    public string? DevelopmentWorkspacePath { get; set; } = @"E:\OfflineVibecode";
     public string Language { get; set; } = "ru";
     public ResponseProcessingPreferences ResponseProcessing { get; set; } = new();
 

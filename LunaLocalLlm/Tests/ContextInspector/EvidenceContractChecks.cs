@@ -7,23 +7,46 @@ internal static class EvidenceContractChecks
     static void Check(bool condition,string message){if(!condition)throw new Exception(message);}
     internal static async Task Integration(string root)
     {
-        using var script=new EvidenceWriteScript();
-        using var http=new HttpClient(script){BaseAddress=new Uri("http://localhost")};
-        var engine=new HybridModelEngine();engine.UseDiagnosticClient(http);
-        string workspace=Path.Combine(root,"write-contract");Directory.CreateDirectory(workspace);
-        var agent=new LaboratoryAgent(engine,new LaboratoryWorkspace(workspace,Path.Combine(root,"write-contract-ops")))
-        {ContextMode=AgentContextMode.EvidenceBasedMemory,ReflectiveArchiveRoot=Path.Combine(root,"write-contract-archive")};
-        await agent.RunAsync([new ChatMessage("user","Inspect workspace")],CancellationToken.None);
-        if(script.Work!=10||script.Reviews!=1)throw new Exception("Unexpected write integration boundaries");
-        Console.WriteLine("PASS: actual requests contain reviewed and edited memory, unchanged and deletion outcomes.");
+        string snapshots=Path.Combine(root,"evidence-contract-inspector");
+        var oldDir=ContextInspector.TestDirectory;bool oldEnabled=ContextInspector.Enabled;
+        ContextInspector.TestDirectory=snapshots;ContextInspector.Enabled=true;
+        try
+        {
+            using var script=new EvidenceWriteScript();
+            using var http=new HttpClient(script){BaseAddress=new Uri("http://localhost")};
+            var engine=new HybridModelEngine();engine.UseDiagnosticClient(http);
+            string workspace=Path.Combine(root,"write-contract");Directory.CreateDirectory(workspace);
+            var agent=new LaboratoryAgent(engine,new LaboratoryWorkspace(workspace,Path.Combine(root,"write-contract-ops")))
+            {ContextMode=AgentContextMode.EvidenceBasedMemory,ReflectiveArchiveRoot=Path.Combine(root,"write-contract-archive")};
+            Check(!agent.AvailableToolNames.Contains("memory_write")&&agent.AvailableToolNames.Contains("memory_read")&&agent.AvailableToolNames.Contains("history_search"),"Wrong available tools");
+            await agent.RunAsync([new ChatMessage("user","Inspect workspace")],CancellationToken.None);
+            Check(script.Work==14&&script.Reviews==2,"Unexpected review boundaries");
+            var requests=Directory.GetFiles(snapshots,"request.json",SearchOption.AllDirectories);
+            Check(requests.Length==16,"Missing inspector requests");
+            int working=0,analysis=0;
+            foreach(string path in requests)
+            {
+                using var capture=JsonDocument.Parse(File.ReadAllText(path));
+                var body=capture.RootElement.GetProperty("data").GetProperty("json");
+                if(body.TryGetProperty("tools",out var tools))
+                {
+                    working++;
+                    var names=tools.EnumerateArray().Select(t=>t.GetProperty("function").GetProperty("name").GetString()).ToArray();
+                    Check(!names.Contains("memory_write")&&names.Contains("memory_read")&&names.Contains("history_search"),"Wrong transmitted tools");
+                    string system=body.GetProperty("messages").EnumerateArray().Where(m=>m.GetProperty("role").GetString()=="system").Select(m=>m.GetProperty("content").GetString()).First()!;
+                    Check(!system.Contains("memory_write")&&!system.Contains("field=value"),"Contradictory system instruction");
+                }
+                else analysis++;
+            }
+            Check(working==14&&analysis==2,"Wrong captured request counts");
+            Console.WriteLine("PASS: inspector verified read-only working tools, analysis revisions, rejected writes and full history.");
+        }
+        finally {ContextInspector.TestDirectory=oldDir;ContextInspector.Enabled=oldEnabled;}
     }
     internal static void Run()
     {
         var tools=Json(EvidenceMemory.MemoryTools());
-        var schema=tools.EnumerateArray().Single(t=>t.GetProperty("function").GetProperty("name").GetString()=="memory_write")
-            .GetProperty("function").GetProperty("parameters");
-        Check(schema.GetProperty("required").EnumerateArray().Select(x=>x.GetString()).SequenceEqual(new[]{"section","id","field","value"}),"Wrong required fields");
-        Check(!schema.GetProperty("properties").TryGetProperty("text",out _)&&!schema.GetProperty("additionalProperties").GetBoolean(),"Unexpected schema fields");
+        Check(tools.EnumerateArray().All(t=>t.GetProperty("function").GetProperty("name").GetString()!="memory_write"),"Evidence write tool exposed");
         var memory=new EvidenceMemory("workspace");
         string Write(string section,string id,string value)=>memory.Execute("memory_write",Json(new{section,id,field="value",value}));
         void Status(string response,string expected)
@@ -80,24 +103,28 @@ internal sealed class EvidenceWriteScript:HttpMessageHandler
         if(!root.TryGetProperty("tools",out _))
         {
             Reviews++;
-            message=new{role="assistant",content="""{"hypotheses":{"h":"reviewed"},"intentions":{}}"""};
+            if(Work!=(Reviews==1?5:13))throw new Exception("Review outside interval");
+            message=new{role="assistant",content=Reviews==1?"""{"hypotheses":{"h":"reviewed"},"intentions":{"next":"inspect"}}""":"""{"hypotheses":{},"intentions":{"next":"finish"}}"""};
         }
         else
         {
             Work++;
             var messages=root.GetProperty("messages");
             string content=string.Join("\n",messages.EnumerateArray().Where(m=>m.TryGetProperty("content",out var c)&&c.ValueKind==JsonValueKind.String).Select(m=>m.GetProperty("content").GetString()));
-            if(Work==6&&!content.Contains("Не записывай их повторно"))throw new Exception("Missing reviewed memory reminder");
-            if(Work==7&&(!content.Contains("created")||!content.Contains("first")))throw new Exception("Created memory not in next request");
-            if(Work==8&&!content.Contains("SuccessUnchanged"))throw new Exception("Missing unchanged status");
-            if(Work==9&&(!content.Contains("updated")||!content.Contains("second")))throw new Exception("Updated memory not in next request");
-            if(Work==10&&!content.Contains("deleted"))throw new Exception("Missing deletion status");
-            if(Work==10)message=new{role="assistant",content="Done"};
+            if(Work==6&&!content.Contains("reviewed"))throw new Exception("Review missing");
+            if(Work==9&&!content.Contains("unavailable in Evidence-Based Memory"))throw new Exception("Unauthorized write not rejected");
+            if(Work==14)
+            {
+                string memory=messages.EnumerateArray().Where(m=>m.TryGetProperty("content",out var c)&&c.ValueKind==JsonValueKind.String).Select(m=>m.GetProperty("content").GetString()!).Single(c=>c.StartsWith("Рабочая память:"));
+                if(!memory.Contains("finish")||memory.Contains("reviewed")||memory.Contains("forbidden"))throw new Exception("Memory not replaced");
+                for(int i=1;i<=5;i++)if(!messages.GetRawText().Contains("call"+i+"\""))throw new Exception("Full history missing");
+                message=new{role="assistant",content="Done"};
+            }
             else
             {
-                string name=Work<=5?"list_files":"memory_write";
-                object args=Work<=5?new{path="."}:new{section="hypotheses",id="new",field="value",value=Work switch{6 or 7=>"first",8=>"second",_=>""}};
-                message=new{role="assistant",content=(string?)null,tool_calls=new[]{new{id="write"+Work,type="function",function=new{name,arguments=JsonSerializer.Serialize(args)}}}};
+                string name=Work switch{6=>"memory_read",7=>"history_search",8=>"memory_write",_=>"list_files"};
+                object args=Work switch{6=>new{section="hypotheses"},7=>new{query="list_files"},8=>new{section="hypotheses",id="new",field="value",value="forbidden"},_=>new{path="."}};
+                message=new{role="assistant",content=(string?)null,tool_calls=new[]{new{id="call"+Work,type="function",function=new{name,arguments=JsonSerializer.Serialize(args)}}}};
             }
         }
         return Reply(new{choices=new[]{new{message,finish_reason="stop"}},usage=new{prompt_tokens=100,completion_tokens=20}});

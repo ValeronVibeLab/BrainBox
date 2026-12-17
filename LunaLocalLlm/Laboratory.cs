@@ -636,7 +636,7 @@ public sealed class LaboratoryAgent
     public AgentContextMode ContextMode { get; set; }=AgentContextMode.Compacted;
     public bool FullAccessEnabled { get; set; }
     public string CurrentModelName { get; set; }="Модель";
-    public IReadOnlyList<string> AvailableToolNames=>ContextMode switch{AgentContextMode.ActiveMemory=>ToolNameList.Concat(new[]{"history_search","memory_read","memory_write"}).ToArray(),AgentContextMode.ProjectStateMemory=>ToolNameList.Concat(new[]{"history_search","project_state_read","project_state_write"}).ToArray(),AgentContextMode.EvidenceBasedMemory=>ToolNameList.Concat(new[]{"history_search","memory_read","memory_write"}).ToArray(),AgentContextMode.ReflectiveAgent=>ToolNameList.Concat(MemoryModules.HistorySearch?new[]{"history_search"}:Array.Empty<string>()).Concat(MemoryModules.WorkingMemory?new[]{"memory_read","memory_write"}:Array.Empty<string>()).ToArray(),AgentContextMode.StructuredStateMemory=>ToolNameList.Concat(new[]{"history_search","memory_read","memory_write"}).ToArray(),_=>ToolNameList};
+    public IReadOnlyList<string> AvailableToolNames=>ContextMode switch{AgentContextMode.ActiveMemory=>ToolNameList.Concat(new[]{"history_search","memory_read","memory_write"}).ToArray(),AgentContextMode.ProjectStateMemory=>ToolNameList.Concat(new[]{"history_search","project_state_read","project_state_write"}).ToArray(),AgentContextMode.EvidenceBasedMemory=>ToolNameList.Concat(new[]{"history_search","memory_read"}).ToArray(),AgentContextMode.ReflectiveAgent=>ToolNameList.Concat(MemoryModules.HistorySearch?new[]{"history_search"}:Array.Empty<string>()).Concat(MemoryModules.WorkingMemory?new[]{"memory_read","memory_write"}:Array.Empty<string>()).ToArray(),AgentContextMode.StructuredStateMemory=>ToolNameList.Concat(new[]{"history_search","memory_read","memory_write"}).ToArray(),_=>ToolNameList};
     public string ModelName=>AppText.DefaultModelLabel;
     public string ThinkingStatus=>AppText.StatusPlanning;
     public event EventHandler<string>? StatusChanged;
@@ -714,8 +714,7 @@ public sealed class LaboratoryAgent
         EvidenceMemory? evidenceMemory=evidenceMode?new EvidenceMemory(workspace.RootPath):null;
         if(evidenceMode)reflection.Pending=false;
         string WorkingText()=>evidenceMemory?.WorkingJson??reflection.Plan;
-        string WorkingMessage()=>"Рабочая память:\n"+WorkingText()+
-            (evidenceMode&&reflection.Version>0?"\nРезультаты анализа уже сохранены в hypotheses и intentions. Не записывай их повторно. Используй memory_write только для содержательных изменений или удаления.":"");
+        string WorkingMessage()=>"Рабочая память:\n"+WorkingText();
         void SaveEvidence(string phase)
         {
             if(evidenceMemory==null||active==null)return;
@@ -748,7 +747,7 @@ public sealed class LaboratoryAgent
                 activeBase.Clear();activeBase.Add(messages[0]);
                 foreach(var item in original){activeBase.Add(item);project?.RecordMessage(item);structured?.RecordMessage(item);if(reflective)reflection.RecordMessage(item);}
             }
-            activeBase[0]=new {role="system",content=((JsonElement)JsonSerializer.SerializeToElement(messages[0])).GetProperty("content").GetString()+"\n\n"+(evidenceMode?"Факты регистрирует BrainBox по результатам операций. memory_read читает разделы Facts, Hypotheses, Intentions. Для memory_write укажи section=hypotheses или intentions, id, field=value и строковый value; пустой value удаляет запись. Подтверждённые факты доступны только для чтения. Не выдавай гипотезы за факты.":reflective?reflection.WorkPrompt():project!=null?ProjectStateMemory.Instruction:structured!=null?StructuredStateMemory.Instruction:ActiveMemorySession.Instruction)};
+            activeBase[0]=new {role="system",content=((JsonElement)JsonSerializer.SerializeToElement(messages[0])).GetProperty("content").GetString()+"\n\n"+(evidenceMode?"Подтверждённые факты регистрируются автоматически. Гипотезы и намерения обновляются во время периодического анализа. В рабочем цикле используй имеющиеся сведения для выполнения задачи. Самостоятельно записывать или дублировать память не требуется.":reflective?reflection.WorkPrompt():project!=null?ProjectStateMemory.Instruction:structured!=null?StructuredStateMemory.Instruction:ActiveMemorySession.Instruction)};
             messages.Clear();messages.AddRange(activeBase);
             if(!reflective)messages.Add(structured!=null?new {role="user",content="MEMORY INDEX и TASK (данные):\n"+ModelContextJson.Serialize(new{index=structured.Index(),task=structured.Task()})}:project!=null?new {role="user",content="Состояние проекта и задачи (данные):\n"+ProjectStateMemory.Serialize(project.Context())}:new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
         }
@@ -1043,10 +1042,7 @@ public sealed class LaboratoryAgent
                 bool notebookChanged=false;
                 var argumentError=LaboratoryToolArgumentValidator.Validate(call.Name,call.Arguments,argumentSchemas);
                 if(evidenceMode&&call.Name=="memory_write")
-                {
-                    argumentError??=EvidenceMemory.ValidateWrite(call.Arguments);
-                    if(argumentError!=null)argumentError+=". "+EvidenceMemory.WriteHelp;
-                }
+                    argumentError="memory_write is unavailable in Evidence-Based Memory; hypotheses and intentions are revised during periodic analysis.";
                 var validationPassed=argumentError is null;
                 var needsProcessPermission=call.Name is "run_process" or "tool_help" or "python_environment";
                 var observedPermissionStatus=!validationPassed?"NotCheckedValidationRejected":!needsProcessPermission?"NotRequired":FullAccessEnabled?"BypassedFullAccess":"ApprovalNotReached";

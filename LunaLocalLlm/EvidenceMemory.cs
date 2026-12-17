@@ -149,7 +149,6 @@ public sealed class EvidenceMemory
     public const string WriteHelp="""Use section, id, field="value", value (string). Empty value deletes. Example: {"section":"hypotheses","id":"h1","field":"value","value":"Possible cause"}. Confirmed facts cannot be edited.""";
     public static IReadOnlyList<object> MemoryTools()=>new object[]{
         new{type="function",function=new{name="memory_read",description="Читает Facts, Hypotheses или Intentions; без section возвращает всю память.",parameters=new{type="object",properties=new{section=new{type="string"},id=new{type="string"}},additionalProperties=false}}},
-        new{type="function",function=new{name="memory_write",description="Создаёт или изменяет гипотезу или намерение. Укажи section (hypotheses или intentions), id, field=value и строковый value. Пустая строка удаляет запись. Факты изменять нельзя.",parameters=new{type="object",properties=new{section=new{type="string",@enum=new[]{"hypotheses","intentions"}},id=new{type="string"},field=new{type="string",@enum=new[]{"value"}},value=new{type="string"}},required=new[]{"section","id","field","value"},additionalProperties=false}}}
     };
     public static string NormalizeAnalysisJson(string response)
     {

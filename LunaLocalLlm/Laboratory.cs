@@ -180,7 +180,10 @@ public sealed class LaboratoryWorkspace
                 "tool_help" or "python_environment"=>new LaboratoryToolResult("This tool must run through the laboratory process dispatcher.",name,IsError:true,Status:"Blocked") {ExplicitOutcome=LaboratoryToolOutcome.Blocked},
                 _=>new LaboratoryToolResult("ERROR: unsupported tool",".",IsError:true)
             };
-            result=NormalizeResult(name,arguments,result);Changed?.Invoke(this,EventArgs.Empty);return result;
+            result=NormalizeResult(name,arguments,result);
+            if(!result.IsError&&result.ResolvedPath is not null&&name is ("write_file" or "replace_text" or "replace_file" or "apply_patch" or "delete_file" or "move_file" or "create_directory" or "copy_path" or "move_path" or "delete_directory"))
+                result=result with{Text=result.Text+"\nPATH: "+result.ResolvedPath};
+            Changed?.Invoke(this,EventArgs.Empty);return result;
         }
         catch(DirectoryNotFoundException ex){return new LaboratoryToolResult($"ERROR: {ex.GetType().Name} (0x{ex.HResult:X8}): {ex.Message}",TryTarget(arguments),IsError:true,Status:"NotFound"){ExplicitOutcome=LaboratoryToolOutcome.NotFound,ErrorKind=ex.GetType().Name,FailurePhase=name,ExceptionType=ex.GetType().FullName,ExceptionHResult=ex.HResult,DiagnosticDetail=ex.ToString()};}
         catch(FileNotFoundException ex){return new LaboratoryToolResult($"ERROR: {ex.GetType().Name} (0x{ex.HResult:X8}): {ex.Message}",TryTarget(arguments),IsError:true,Status:"NotFound"){ExplicitOutcome=LaboratoryToolOutcome.NotFound,ErrorKind=ex.GetType().Name,FailurePhase=name,ExceptionType=ex.GetType().FullName,ExceptionHResult=ex.HResult,DiagnosticDetail=ex.ToString()};}
@@ -194,7 +197,7 @@ public sealed class LaboratoryWorkspace
         =>pattern.Contains('*')||pattern.Contains('?')
           ?System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern,name,true)
           :name.Contains(pattern,StringComparison.OrdinalIgnoreCase);
-    ProjectExplorer Explorer(string root)=>new(root,DirectoryExclusion);
+    ProjectExplorer Explorer(string root)=>new(root,DirectoryExclusion,RootPath);
     LaboratoryToolResult ListFiles(JsonElement args)
     {
         string path=OptionalString(args,"path")??".";if(string.IsNullOrWhiteSpace(path))path=".";
@@ -206,7 +209,7 @@ public sealed class LaboratoryWorkspace
         var entries=explorer.Entries(depth).Where(e=>
             (string.IsNullOrEmpty(pattern)||NameMatches(Path.GetFileName(e.FullPath),pattern))&&
             (string.IsNullOrEmpty(extension)||(!e.Directory&&Path.GetExtension(e.FullPath).Equals(extension.StartsWith('.')?extension:"."+extension,StringComparison.OrdinalIgnoreCase))))
-            .Select(e=>Path.GetRelativePath(root,e.FullPath)+(e.Directory?Path.DirectorySeparatorChar.ToString():""));
+            .Select(e=>Path.GetRelativePath(RootPath,e.FullPath)+(e.Directory?Path.DirectorySeparatorChar.ToString():""));
         return new(JsonSerializer.Serialize(explorer.Page(entries,offset,limit),ToolResultDelivery.TextJson),path);
     }
     public async Task<LaboratoryToolResult> ExecuteAsync(string name,JsonElement arguments,LaboratoryProcessRunner runner,Func<LaboratoryExecutionRequest,CancellationToken,Task<bool>>? approval,CancellationToken token,bool fullAccess=false)
@@ -237,6 +240,8 @@ public sealed class LaboratoryWorkspace
         }
         var output=name=="tool_help"?FormatToolHelpResult(command.Executable,result):
             $"PROJECT: {ProjectRootPath}\nENVIRONMENT: {command.EnvironmentPath}\nINTERPRETER: {Path.Combine(command.EnvironmentPath??"", "Scripts", "python.exe")}\n"+result.Text;
+        if(name=="python_environment"&&OptionalString(arguments,"action")=="discover"&&Directory.Exists(ProjectRootPath))
+            output=DiscoverEnvironments(ProjectRootPath)+"\n"+output;
         var outcome=result.Outcome;bool? changed=result.StateChanged;
         if(!result.IsError&&result.ExitCode==0)
         {
@@ -250,6 +255,30 @@ public sealed class LaboratoryWorkspace
             else if(OptionalString(arguments,"action")=="install") {outcome=LaboratoryToolOutcome.Success;changed=null;}
         }
         return result with{Text=output,Target=command.EnvironmentPath??result.Target,ResolvedPath=command.EnvironmentPath??result.ResolvedPath,WorkingDirectory=command.WorkingDirectory,ExplicitOutcome=outcome,StateChanged=changed};
+    }
+    static string DiscoverEnvironments(string project)
+    {
+        var lines=new List<string>();
+        IEnumerable<string> Children(string path)
+        {
+            try{return Directory.GetDirectories(path).Where(p=>(File.GetAttributes(p)&FileAttributes.ReparsePoint)==0).Take(300).ToArray();}
+            catch(IOException){return Array.Empty<string>();}
+            catch(UnauthorizedAccessException){return Array.Empty<string>();}
+        }
+        var children=Children(project).ToArray();
+        foreach(var candidate in children.Concat(children.Where(p=>!Path.GetFileName(p).StartsWith(".")&&Path.GetFileName(p) is not ("node_modules" or "venv" or "bin" or "obj" or "build" or "dist")).SelectMany(Children)).Distinct())
+        {
+            var cfg=Path.Combine(candidate,"pyvenv.cfg");
+            if(!File.Exists(cfg))continue;
+            try
+            {
+                var version=File.ReadLines(cfg).Take(30).FirstOrDefault(l=>l.TrimStart().StartsWith("version",StringComparison.OrdinalIgnoreCase))?.Split('=',2).Last().Trim()??"unknown";
+                var interpreter=Path.Combine(candidate,"Scripts","python.exe");
+                lines.Add($"ENV_FOUND: {candidate}; declared_version={version}; interpreter={interpreter}; interpreter_exists={File.Exists(interpreter)}; use action=check to verify actual version");
+            }
+            catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+        return lines.Count==0?"No virtual environments found in the project or its immediate children.":string.Join("\n",lines);
     }
     (string Executable,string[] Arguments,string WorkingDirectory,int TimeoutSeconds,string? EnvironmentPath,LaboratoryToolResult? Error) BuildUtilityCommand(string name,JsonElement args,LaboratoryExecutionContext context)
     {
@@ -996,6 +1025,9 @@ public sealed class LaboratoryAgent
                      $"path={result.ResolvedPath??"n/a"}; cwd={result.WorkingDirectory??"n/a"}; state_changed={result.StateChanged?.ToString()??"unknown"}"+
                      (result.StandardOutputReference!=null?$"; read_lines stream=stdout/stderr with result_id={correlationId:D}":"")+"]\n"+delivery.Text
                     :delivery.Text;
+                var evidence=LaboratoryActionMonitor.FailureEvidence(result.StandardError??"",result.IsError,result.ExitCode);
+                if(evidence is not null)contextResult="[Process diagnostic: "+evidence+"]\n"+contextResult;
+                if(active!=null&&repetitionWarning!=null&&contextResult!=null)contextResult="[Progress warning: "+repetitionWarning+"]\n"+contextResult;
                 remainingResultCharacters=Math.Max(0,remainingResultCharacters-Math.Min(result.Text.Length,Math.Min(remainingResultCharacters,ToolResultDelivery.ResultCharacters)));
                 if(delivery.Partial) LaboratoryDiagnostics.Log($"tool result limited: name={call.Name}, original_chars={result.Text.Length}, sent_chars={delivery.Text.Length}, result_id={correlationId}");
                 if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"delivery-{correlationId:N}.json"),new{tool=call.Name,result_id=correlationId,original_chars=result.Text.Length,delivered_chars=contextResult?.Length,partial=delivery.Partial,reason=delivery.Partial?"result or group character budget":null,group_remaining=remainingResultCharacters});
@@ -1110,7 +1142,7 @@ public sealed class LaboratoryAgent
         =>LaboratoryDiagnostics.Log($"{phase} {step} invalid tool arguments: model={modelName}, max_tokens={error.MaxTokens}, elapsed={elapsed.TotalSeconds:0.0}s, finish={error.FinishReason??"null"}, prompt_tokens={error.PromptTokens?.ToString()??"null"}, completion_tokens={error.CompletionTokens?.ToString()??"null"}, tool_calls={error.ToolCallCount}, tool={error.ToolName}, arguments_length={error.ArgumentsLength}, parser={error.ParserErrorType}, line={error.LineNumber?.ToString()??"null"}, byte_position={error.BytePosition?.ToString()??"null"}, safe_fragment={error.SafeArgumentsFragment}");
     static string OperationStatus(string tool)=>tool switch{"list_files"=>AppText.Pick("Разработка: просмотр файлов","Dev: listing files"),"read_file"=>AppText.Pick("Разработка: чтение файла","Dev: reading file"),"write_file"=>AppText.Pick("Разработка: создание файла","Dev: creating file"),"replace_text" or "replace_file"=>AppText.Pick("Разработка: изменение файла","Dev: editing file"),"delete_file"=>AppText.Pick("Разработка: удаление файла","Dev: deleting file"),"move_file"=>AppText.Pick("Разработка: перемещение файла","Dev: moving file"),"create_directory"=>AppText.Pick("Разработка: создание папки","Dev: creating folder"),"run_process"=>AppText.Pick("Разработка: выполнение программы","Dev: running program"),_=>AppText.Pick("Разработка: работа с файлами","Dev: working with files")};
     internal static IReadOnlyList<object> Definitions()=>new object[]{
-        Tool("list_files","Обзор каталога. Служебные каталоги показываются без обхода. depth 1–8, offset и limit для страниц.",new {type="object",properties=new {path=new {type="string"},depth=new {type="integer"},offset=new {type="integer"},limit=new {type="integer"},pattern=new {type="string"},extension=new {type="string"}},additionalProperties=false}),
+        Tool("list_files","Обзор каталога. Пути items относительно workspace_root, даже при заданном path. Служебные каталоги показываются без обхода. depth 1–8, offset и limit для страниц.",new {type="object",properties=new {path=new {type="string"},depth=new {type="integer"},offset=new {type="integer"},limit=new {type="integer"},pattern=new {type="string"},extension=new {type="string"}},additionalProperties=false}),
         Tool("read_file","Читает существующий текстовый файл. Относительный path считается от workspace root; абсолютный путь допустим внутри него при включённом ограничении рабочей папкой.",new {type="object",properties=new {path=new {type="string"}},required=new[]{"path"},additionalProperties=false}),
         Tool("write_file","Создаёт новый текстовый файл и отсутствующие родительские каталоги. Не перезаписывает существующий файл; для него используй replace_text или replace_file. При включённом ограничении путь должен оставаться внутри workspace.",new {type="object",properties=new {path=new {type="string"},content=new {type="string"}},required=new[]{"path","content"},additionalProperties=false}),
         Tool("replace_text","Изменяет существующий файл, заменяя ровно одно точное вхождение old_text на new_text. Если новое содержимое совпадает с исходным, возвращает успешный результат без изменения.",new {type="object",properties=new {path=new {type="string"},old_text=new {type="string"},new_text=new {type="string"}},required=new[]{"path","old_text","new_text"},additionalProperties=false}),

@@ -73,6 +73,7 @@ var tests = new (string Name, Action Body)[]
     ,("Laboratory structured outcomes and absolute paths", LaboratoryStructuredOutcomesAndPaths)
     ,("Laboratory process cwd with Unicode path", LaboratoryProcessWorkingDirectory)
     ,("Tool delivery and project pagination",ToolDeliveryAndProjectPagination)
+    ,("Workspace paths and process failure evidence",WorkspacePathAndFailureEvidence)
     ,("Laboratory validates tool schemas before execution", LaboratoryToolArgumentSchemas)
     ,("Laboratory allows text-only completion and bounds mutation correction", LaboratoryTaskGuardAutonomy)
 };
@@ -308,7 +309,12 @@ static void LaboratoryExpandedFiles()
         Directory.CreateDirectory(Path.Combine(root,".github","workflows"));File.WriteAllText(Path.Combine(root,".github","workflows","ci.yml"),"workflow");
         var overview=workspace.ListTree();True(!overview.Any(entry=>new[]{".git",".venv","node_modules","bin","obj","__pycache__"}.Any(service=>entry.Split(Path.DirectorySeparatorChar).Contains(service,StringComparer.OrdinalIgnoreCase))),"service directories leaked into project overview");True(overview.Any(entry=>entry.Contains(".github",StringComparison.OrdinalIgnoreCase)),"relevant hidden project configuration was hidden");
         var rootAbsent=workspace.Execute("list_files",Args("{}"));var rootEmpty=workspace.Execute("list_files",Args("{\"path\":\"\"}"));var rootDot=workspace.Execute("list_files",Args("{\"path\":\".\"}"));True(!rootAbsent.IsError&&!rootEmpty.IsError&&!rootDot.IsError&&rootAbsent.Text==rootEmpty.Text&&rootAbsent.Text==rootDot.Text,"missing, empty and dot list_files paths did not resolve to the workspace root");
-        var listing=workspace.Execute("list_files",Args("{\"path\":\"nested\"}"));True(!listing.IsError&&listing.Text.Contains("child.txt")&&!listing.Text.Contains("nested\\\\child.txt"),"scoped list_files path did not return relative entries");
+        var listing=workspace.Execute("list_files",Args("{\"path\":\"nested\"}"));
+        using(var page=System.Text.Json.JsonDocument.Parse(listing.Text))
+        {
+            True(!listing.IsError&&page.RootElement.GetProperty("path_basis").GetString()=="workspace_root","missing path basis");
+            Equal(Path.Combine("nested","child.txt"),page.RootElement.GetProperty("items")[0].GetString()!);
+        }
         True(workspace.Execute("read_lines",Args("{\"path\":\"a.txt\",\"start_line\":2}")).Text.Contains("beta"),"range read failed");
         True(!workspace.Execute("replace_text",Args("{\"path\":\"a.txt\",\"old_text\":\"alpha\",\"new_text\":\"x\"}")).IsError,"replace_text failed to replace a unique fragment");
         True(!workspace.Execute("write_file",Args("{\"path\":\"duplicates.txt\",\"content\":\"same\\nsame\"}")).IsError,"duplicate test file creation failed");
@@ -747,6 +753,23 @@ static void WithLaboratory(Action<string,string> test)
     try{test(root,history);}finally{try{Directory.Delete(basePath,true);}catch{}}
 }
 
+
+static void WorkspacePathAndFailureEvidence()
+{
+    WithLaboratory((root,history)=>
+    {
+        var ws=new LaboratoryWorkspace(root,history);
+        var args=System.Text.Json.JsonDocument.Parse("""{"path":"nested"}""").RootElement;
+        var created=ws.Execute("create_directory",args);
+        True(created.Text.Contains(Path.Combine(root,"nested")),"created directory absolute path missing");
+    });
+    True(LaboratoryActionMonitor.FailureEvidence("ERROR: Pygame build failed",false,0)?.Contains("returned 0")==true,"zero exit error hidden");
+    True(LaboratoryActionMonitor.FailureEvidence("WARNING: harmless",false,0)==null,"warning treated as failure");
+    var monitor=new LaboratoryActionMonitor();
+    True(monitor.Observe("run_process","a","ModuleNotFoundError: No module named 'msvccompiler'",true)==null,"premature warning");
+    True(monitor.Observe("python_environment","b","ModuleNotFoundError: No module named 'msvccompiler'",true)==null,"premature warning");
+    True(monitor.Observe("run_process","c","ModuleNotFoundError: No module named 'msvccompiler'",true)!=null,"shared failure cause not detected");
+}
 
 static void ToolDeliveryAndProjectPagination()
 {

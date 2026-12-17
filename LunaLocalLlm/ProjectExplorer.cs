@@ -1,7 +1,7 @@
 using System.IO;
 namespace LunaLocalLlm;
 
-internal sealed class ProjectExplorer(string root,Func<string,string?> exclusion)
+internal sealed class ProjectExplorer(string root,Func<string,string?> exclusion,string workspaceRoot)
 {
     internal sealed record Entry(string FullPath,bool Directory,string? Excluded);
     internal int Inspected {get;private set;}
@@ -37,7 +37,8 @@ internal sealed class ProjectExplorer(string root,Func<string,string?> exclusion
     {
         var items=source.Skip(offset).Take(limit+1).ToArray();
         bool more=items.Length>limit;
-        return new{items=items.Take(limit),offset,returned=Math.Min(items.Length,limit),
+        return new{base_directory=root,workspace_root=workspaceRoot,path_basis="workspace_root",
+            items=items.Take(limit),offset,returned=Math.Min(items.Length,limit),
             has_more=more||ScanLimited,next_offset=more?offset+limit:(int?)null,
             scan_limited=ScanLimited,inspected=Inspected,excluded=Excluded,
             note=ScanLimited?"Scan limit reached; narrow the directory or filter.":null};

@@ -608,6 +608,7 @@ public sealed class LaboratoryAgent
     public string? LastMemoryRevisionsPath {get;private set;}
     int reviewRequested;
     public void RequestMemoryReview()=>Interlocked.Exchange(ref reviewRequested,1);
+    public event Action<long,string>? IntermediateText;
     public AgentContextMode ContextMode { get; set; }=AgentContextMode.Compacted;
     public bool FullAccessEnabled { get; set; }
     public string CurrentModelName { get; set; }="Модель";
@@ -630,7 +631,7 @@ public sealed class LaboratoryAgent
         var systemMessage=context.FirstOrDefault(message=>message.role=="system");
         if(systemMessage!=null)messages.Add(new {systemMessage.role,systemMessage.content});
         var contextMode=ContextMode;
-        var initialMessages=(contextMode!=AgentContextMode.Compacted&&sourceHistory!=null?sourceHistory:context).Where(message=>message.role!="system");
+        var initialMessages=(contextMode!=AgentContextMode.Compacted&&sourceHistory!=null?sourceHistory:context).Where(message=>message.role is not ("system" or "activity"));
         foreach(var message in contextMode!=AgentContextMode.Compacted?initialMessages:initialMessages.TakeLast(8))messages.Add(new {message.role,message.content});
         var access=workspace.RestrictToWorkspace?"Ограничение рабочей папкой ВКЛЮЧЕНО: файловые операции и cwd должны оставаться внутри workspace; разрешены команды python, py, dotnet, node и uv, а также относительный путь к .exe внутри workspace. Абсолютные пути файлов и cwd допустимы только внутри workspace; абсолютный путь к executable и внешние программы, включая cmd.exe и powershell.exe, блокируются. Reparse points всегда запрещены.":"Ограничение рабочей папкой ВЫКЛЮЧЕНО: файловые операции, cwd и программы могут указывать на доступные Windows пути за пределами workspace. Reparse points по-прежнему запрещены.";
         var safety=$"# Лаборатория BrainBox\nWorkspace root: {workspace.RootPath}. Относительные пути файлов считаются от workspace root. Для изменения файлов используй инструменты и проверяй их фактические результаты, ошибки и exit code. {access} {(FullAccessEnabled?"Полный доступ включён: подтверждение запуска не требуется.":"Полный доступ выключен: запуск процессов требует подтверждения.")}";
@@ -916,6 +917,8 @@ public sealed class LaboratoryAgent
                 LaboratoryDiagnostics.Log("recovery result superseded by a user intervention before tool execution");
                 continue;
             }
+            if(response.ToolCalls.Count>0&&!string.IsNullOrWhiteSpace(response.Content))
+                IntermediateText?.Invoke(step,response.Content);
             if(response.ToolCalls.Count==0)
             {
                 if(active!=null&&reviewTracker.AwaitingResponse)ReviewTrace("instruction-ignored",new{reason="text response without memory update"});

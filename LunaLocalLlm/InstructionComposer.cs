@@ -8,7 +8,7 @@ public static class InstructionComposer
         var result=new List<ChatMessage>();
         var instructions=Compose(common,chat);
         if(!string.IsNullOrWhiteSpace(instructions))result.Add(new ChatMessage("system",instructions));
-        if(includeHistory)result.AddRange(saved.Where(m=>m.role!="system"));
+        if(includeHistory)result.AddRange(saved.Where(m=>m.role is not ("system" or "activity")));
         else if(saved.LastOrDefault(m=>m.role=="user") is { } last)result.Add(last);
         return result;
     }

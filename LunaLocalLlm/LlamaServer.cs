@@ -143,7 +143,7 @@ public sealed class LlamaServer
             var instructionMessage=new ChatMessage("user","Инструкции для этого диалога:\n"+systemInstructions);
             remaining-=await CountTokensAsync(instructionMessage.content,cancellationToken)+16;result.Add(instructionMessage);
         }
-        IReadOnlyList<ChatMessage> candidates=includeHistory?savedMessages:savedMessages.LastOrDefault(x=>x.role=="user") is{ } latest?[latest]:[];
+        IReadOnlyList<ChatMessage> candidates=includeHistory?savedMessages.Where(m=>m.role!="activity").ToArray():savedMessages.LastOrDefault(x=>x.role=="user") is{ } latest?[latest]:[];
         var selected=new List<ChatMessage>();
         for(var i=candidates.Count-1;i>=0;i--)
         {

@@ -433,7 +433,48 @@ if(!MicrosoftRuntimeRequirement.IsCompatibleInstalledRuntime())BrainBoxDialog.Sh
     }
     void ModelPower_Click(object s,RoutedEventArgs e){if(IsOpenAiSource()){if(loadedModelPath==null)LoadOpenAi_Click();else Unload_Click(s,e);return;}if(loadedModelPath==null)Load_Click(s,e);else Unload_Click(s,e);}
     async void LoadOpenAi_Click(){try{SetModelPowerState(false,false);LoadButton.Content=AppText.Pick("Подключение…","Connecting…");var model=SelectedOpenAiModel();await server.StartOpenAiAsync(model);loadedModelPath="openai:"+model;SetLoadedModel(loadedModelPath);SetThinkingPreference(false);ThinkingCheck.IsEnabled=false;SendButton.IsEnabled=true;SpeakButton.IsEnabled=true;SetModelPowerState(true);ConfigureOpenAiButton();SetEngineStatus(AppText.Pick("OpenAI API готов","OpenAI API ready"));}catch(Exception x){loadedModelPath=null;SetLoadedModel(null);ConfigureOpenAiButton();SetEngineStatus(AppText.Pick("Ошибка OpenAI API","OpenAI API error"));BrainBoxDialog.Show(this,"OpenAI API",AppText.Pick("Не удалось подключить модель","Could not connect the model"),x.Message,BrainBoxDialogKind.Error);}}
-    async void Load_Click(object s,RoutedEventArgs e){try{SetModelPowerState(false,false);LoadButton.Content=AppText.Pick("Загрузка…","Loading…");SpeakButton.IsEnabled=false;var model=selectedModelPath??string.Empty;var profile=modelProfiles.Get(model);SetEngineStatus(profile.AutomaticContext?AppText.Pick("Расчёт безопасного контекста…","Calculating safe context…"):AppText.Pick("Проверка памяти…","Checking memory…"));var plan=await ContextPlanner.CreateAsync(model,profile,AppContext.BaseDirectory);var runtimeProfile=profile.Copy();runtimeProfile.ContextSize=plan.ContextSize;contextPlans[Path.GetFullPath(model)]=plan;AudioDiagnostics.Log($"context plan: model={Path.GetFileName(model)}, mode={(profile.AutomaticContext?"auto":"manual")}, selected={plan.ContextSize}, maximum={plan.ModelMaximum}, estimator={plan.ModelMiB}+{plan.ContextMiB}+{plan.ComputeMiB} MiB, conservative={plan.ConservativeMiB} MiB, required={plan.RequiredMiB} MiB, budget={plan.BudgetMiB} MiB, available={plan.AvailableMiB} MiB");await server.StartAsync(model,runtimeProfile);loadedModelPath=model;SetLoadedModel(model);var gbUnit=AppText.Pick("ГБ","GB");ModelSelectionPanel.ToolTip=$"{model}\n{AppText.Pick("Контекст","Context")}: {plan.ContextSize:N0} ({(profile.AutomaticContext?AppText.Pick("автоматически","auto"):AppText.Pick("вручную","manual"))})\n{AppText.Pick("Предел GGUF","GGUF limit")}: {plan.ModelMaximum:N0}\n{AppText.Pick("Оценка памяти","Estimated memory")}: {plan.RequiredGiB:0.0} {gbUnit}";SetThinkingPreference(server.SupportsThinking&&profile.ThinkingEnabled);ThinkingCheck.IsEnabled=server.SupportsThinking;ThinkingCheck.ToolTip=server.SupportsThinking?AppText.Pick("Включить внутреннее рассуждение модели","Enable model internal reasoning"):AppText.Pick("Шаблон модели не поддерживает enable_thinking","Model template does not support enable_thinking");SendButton.IsEnabled=true;SpeakButton.IsEnabled=true;SetModelPowerState(true);appPreferences.LastModelPath=model;SavePreferences();}catch(Exception x){SpeakButton.IsEnabled=false;loadedModelPath=null;SetLoadedModel(null);SetModelPowerState(false);SetEngineStatus(AppText.Pick("Ошибка загрузки","Load error"));AudioDiagnostics.Log($"model load/context planning failed: {x}");BrainBoxDialog.Show(this,AppText.Pick("Загрузка модели","Model loading"),AppText.Pick("Не удалось загрузить модель","Failed to load model"),x.Message,BrainBoxDialogKind.Error);}}
+    async void Load_Click(object s,RoutedEventArgs e)
+    {
+        try
+        {
+            SetModelPowerState(false,false);
+            LoadButton.Content=AppText.Pick("Загрузка…","Loading…");SpeakButton.IsEnabled=false;
+            var selected=selectedModelPath??string.Empty;
+            var files=GgufModelFiles.Resolve(selected);
+            var model=files.FirstPath;
+            var profile=modelProfiles.Get(model);
+            SetEngineStatus(profile.AutomaticContext?AppText.Pick("Расчёт безопасного контекста…","Calculating safe context…"):AppText.Pick("Проверка памяти…","Checking memory…"));
+            var plan=await ContextPlanner.CreateAsync(model,profile,AppContext.BaseDirectory);
+            if(!plan.FitsBudget)
+            {
+                string reason=AppText.Pick("Расчётная потребность превышает безопасный бюджет. Возможны подкачка и зависание компьютера. При продолжении будут использованы заданные вами параметры контекста.\n\n",
+                    "The estimated requirement exceeds the safe budget. Paging or system freezes are possible. Continuing uses your configured context size.\n\n");
+                if(!BrainBoxDialog.Confirm(this,AppText.Pick("Память модели","Model memory"),
+                    AppText.Pick("Превышен расчётный бюджет","Estimated budget exceeded"),reason+plan.Describe(),
+                    AppText.Pick("Запустить","Launch"),AppText.Pick("Отмена","Cancel")))
+                {
+                    SetEngineStatus(AppText.Pick("Загрузка отменена","Loading cancelled"));
+                    SetModelPowerState(false,true);
+                    return;
+                }
+            }
+            var runtimeProfile=profile.Copy();runtimeProfile.ContextSize=plan.ContextSize;
+            contextPlans[Path.GetFullPath(model)]=plan;
+            AudioDiagnostics.Log($"context plan: model={Path.GetFileName(model)}, selected={plan.ContextSize}, maximum={plan.ModelMaximum}, file_bytes={plan.FileBytes}, shards={plan.ShardCount}, estimator={plan.ModelMiB}+{plan.ContextMiB}+{plan.ComputeMiB} MiB, reserve={plan.ReserveMiB}, required={plan.RequiredMiB} MiB, budget={plan.BudgetMiB} MiB, available={plan.AvailableMiB} MiB, manual_override={!plan.FitsBudget}");
+            await server.StartAsync(model,runtimeProfile);
+            selectedModelPath=model;loadedModelPath=model;UpdateModelSelectionPanel();SetLoadedModel(model);
+            ModelSelectionPanel.ToolTip=model+"\n"+plan.Describe();
+            SetThinkingPreference(server.SupportsThinking&&profile.ThinkingEnabled);ThinkingCheck.IsEnabled=server.SupportsThinking;
+            ThinkingCheck.ToolTip=server.SupportsThinking?AppText.Pick("Включить внутреннее рассуждение модели","Enable model internal reasoning"):AppText.Pick("Шаблон модели не поддерживает enable_thinking","Model template does not support enable_thinking");
+            SendButton.IsEnabled=true;SpeakButton.IsEnabled=true;SetModelPowerState(true);appPreferences.LastModelPath=model;SavePreferences();
+        }
+        catch(Exception x)
+        {
+            SpeakButton.IsEnabled=false;loadedModelPath=null;SetLoadedModel(null);SetModelPowerState(false);
+            SetEngineStatus(AppText.Pick("Ошибка загрузки","Load error"));AudioDiagnostics.Log($"model load/context planning failed: {x}");
+            BrainBoxDialog.Show(this,AppText.Pick("Загрузка модели","Model loading"),AppText.Pick("Не удалось загрузить модель","Failed to load model"),x.Message,BrainBoxDialogKind.Error);
+        }
+    }
     async void Unload_Click(object s,RoutedEventArgs e){SetModelPowerState(true,false);LoadButton.Content=AppText.Pick("Выгрузка…","Unloading…");await StopConversationAsync();await server.StopAsync();loadedModelPath=null;SetLoadedModel(null);SetThinkingPreference(false);ThinkingCheck.IsEnabled=false;SendButton.IsEnabled=false;SpeakButton.IsEnabled=false;SetModelPowerState(false);SetEngineStatus(AppText.EngineNotLoaded);}
     async void Send_Click(object s,RoutedEventArgs e)
     {

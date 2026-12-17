@@ -330,6 +330,12 @@ static void LaboratoryExpandedFiles()
 
 static void LaboratoryToolArgumentSchemas()
 {
+    var definitions=LaboratoryAgent.Definitions();
+    var pythonDefinition=definitions.Select(d=>System.Text.Json.JsonSerializer.SerializeToElement(d)).Single(d=>d.GetProperty("function").GetProperty("name").GetString()=="python_environment");
+    True(!pythonDefinition.GetProperty("function").GetProperty("parameters").GetProperty("properties").TryGetProperty("path",out _),"legacy Python path advertised");
+    var compatible=LaboratoryToolArgumentValidator.CreateSchemas(definitions,allowLegacyPythonPath:true);
+    True(LaboratoryToolArgumentValidator.Validate("python_environment",System.Text.Json.JsonSerializer.SerializeToElement(new{action="check",path=".venv"}),compatible)==null,"legacy Python path rejected");
+    True(LaboratoryToolArgumentValidator.Validate("python_environment",System.Text.Json.JsonSerializer.SerializeToElement(new{action="check",path=42}),compatible)!=null,"invalid legacy Python path accepted");
     var schemas=LaboratoryToolArgumentValidator.CreateSchemas(LaboratoryAgent.Definitions());
     string? Validate(string json)=>LaboratoryToolArgumentValidator.Validate("run_process",System.Text.Json.JsonDocument.Parse(json).RootElement,schemas);
     True(Validate("{\"executable\":\"python\",\"arguments\":[\"-c\",\"print(1)\"],\"background\":true}")==null,"valid process arguments rejected");

@@ -1,10 +1,11 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace LunaLocalLlm;
 
 internal static class LaboratoryToolArgumentValidator
 {
-    public static IReadOnlyDictionary<string,JsonElement> CreateSchemas(IReadOnlyList<object> tools)
+    public static IReadOnlyDictionary<string,JsonElement> CreateSchemas(IReadOnlyList<object> tools,bool allowLegacyPythonPath=false)
     {
         var schemas=new Dictionary<string,JsonElement>(StringComparer.Ordinal);
         foreach(var tool in tools)
@@ -13,6 +14,12 @@ internal static class LaboratoryToolArgumentValidator
             var function=document.RootElement.GetProperty("function");
             var name=function.GetProperty("name").GetString()??throw new InvalidOperationException("Tool definition has no name.");
             schemas.Add(name,function.GetProperty("parameters").Clone());
+        }
+        if(allowLegacyPythonPath&&schemas.TryGetValue("python_environment",out var python))
+        {
+            var schema=JsonNode.Parse(python.GetRawText())!.AsObject();
+            schema["properties"]!["path"]=new JsonObject{["type"]="string"};
+            schemas["python_environment"]=JsonSerializer.SerializeToElement(schema);
         }
         return schemas;
     }

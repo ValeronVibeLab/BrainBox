@@ -26,7 +26,7 @@ internal static class EvidenceChecks
         memory.Record("delete_file",new LaboratoryToolResult("OK","a"){ResolvedPath="a",StateChanged=true});
         if(!Json(memory.WorkingJson).GetProperty("facts").EnumerateArray().Any(f=>f.GetProperty("Status").GetString()=="needs_verification"))
             throw new Exception("Conflict not marked");
-        memory.Execute("memory_write",Json("""{"section":"Hypotheses","id":"h","text":"Possible cause"}"""));
+        memory.Execute("memory_write",Json("""{"section":"hypotheses","id":"h","field":"value","value":"Possible cause"}"""));
         string before=Json(memory.WorkingJson).GetProperty("facts").GetRawText();
         memory.AcceptAnalysis("""{"hypotheses":{},"intentions":{"next":"Inspect"}}""");
         var after=Json(memory.WorkingJson);

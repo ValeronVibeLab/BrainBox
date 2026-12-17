@@ -661,7 +661,7 @@ public sealed class LaboratoryAgent
         bool evidenceMode=ContextMode==AgentContextMode.EvidenceBasedMemory;
         if(evidenceMode)modules=EvidenceMemoryPreset.Create(EvidenceAnalysisInterval);
         var problems=modules.Validate(evidenceMode);if(problems.Count>0)throw new InvalidOperationException(string.Join(" ",problems));
-        var tools=(evidenceMode?AgentContextMode.ReflectiveAgent:ContextMode) switch{AgentContextMode.ReflectiveAgent=>Definitions().Concat(modules.HistorySearch?ActiveMemorySession.Definitions().Where(d=>JsonSerializer.SerializeToElement(d).GetProperty("function").GetProperty("name").GetString()=="history_search").Select(ProjectStateMemory.HistoryDefinition):Array.Empty<object>()).Concat(modules.WorkingMemory?ReflectivePlan.MemoryTools():Array.Empty<object>()).ToArray(),AgentContextMode.ActiveMemory=>Definitions().Concat(ActiveMemorySession.Definitions()).ToArray(),AgentContextMode.ProjectStateMemory=>Definitions().Concat(ActiveMemorySession.Definitions().Where(d=>JsonSerializer.SerializeToElement(d).GetProperty("function").GetProperty("name").GetString()=="history_search").Select(ProjectStateMemory.HistoryDefinition)).Concat(ProjectStateMemory.Definitions()).ToArray(),AgentContextMode.StructuredStateMemory=>Definitions().Concat(ActiveMemorySession.Definitions().Where(d=>JsonSerializer.SerializeToElement(d).GetProperty("function").GetProperty("name").GetString()=="history_search").Select(ProjectStateMemory.HistoryDefinition)).Concat(StructuredStateMemory.Definitions()).ToArray(),_=>Definitions()};var argumentSchemas=LaboratoryToolArgumentValidator.CreateSchemas(tools.Concat(LegacyDefinitions()).ToArray(),allowLegacyPythonPath:true);var messages=new List<object>();
+        var tools=(evidenceMode?AgentContextMode.ReflectiveAgent:ContextMode) switch{AgentContextMode.ReflectiveAgent=>Definitions().Concat(modules.HistorySearch?ActiveMemorySession.Definitions().Where(d=>JsonSerializer.SerializeToElement(d).GetProperty("function").GetProperty("name").GetString()=="history_search").Select(ProjectStateMemory.HistoryDefinition):Array.Empty<object>()).Concat(modules.WorkingMemory?(evidenceMode?EvidenceMemory.MemoryTools():ReflectivePlan.MemoryTools()):Array.Empty<object>()).ToArray(),AgentContextMode.ActiveMemory=>Definitions().Concat(ActiveMemorySession.Definitions()).ToArray(),AgentContextMode.ProjectStateMemory=>Definitions().Concat(ActiveMemorySession.Definitions().Where(d=>JsonSerializer.SerializeToElement(d).GetProperty("function").GetProperty("name").GetString()=="history_search").Select(ProjectStateMemory.HistoryDefinition)).Concat(ProjectStateMemory.Definitions()).ToArray(),AgentContextMode.StructuredStateMemory=>Definitions().Concat(ActiveMemorySession.Definitions().Where(d=>JsonSerializer.SerializeToElement(d).GetProperty("function").GetProperty("name").GetString()=="history_search").Select(ProjectStateMemory.HistoryDefinition)).Concat(StructuredStateMemory.Definitions()).ToArray(),_=>Definitions()};var argumentSchemas=LaboratoryToolArgumentValidator.CreateSchemas(tools.Concat(LegacyDefinitions()).ToArray(),allowLegacyPythonPath:true);var messages=new List<object>();
         var systemMessage=context.FirstOrDefault(message=>message.role=="system");
         if(systemMessage!=null)messages.Add(new {systemMessage.role,systemMessage.content});
         var contextMode=evidenceMode?AgentContextMode.ReflectiveAgent:ContextMode;
@@ -714,6 +714,8 @@ public sealed class LaboratoryAgent
         EvidenceMemory? evidenceMemory=evidenceMode?new EvidenceMemory(workspace.RootPath):null;
         if(evidenceMode)reflection.Pending=false;
         string WorkingText()=>evidenceMemory?.WorkingJson??reflection.Plan;
+        string WorkingMessage()=>"Рабочая память:\n"+WorkingText()+
+            (evidenceMode&&reflection.Version>0?"\nРезультаты анализа уже сохранены в hypotheses и intentions. Не записывай их повторно. Используй memory_write только для содержательных изменений или удаления.":"");
         void SaveEvidence(string phase)
         {
             if(evidenceMemory==null||active==null)return;
@@ -746,11 +748,11 @@ public sealed class LaboratoryAgent
                 activeBase.Clear();activeBase.Add(messages[0]);
                 foreach(var item in original){activeBase.Add(item);project?.RecordMessage(item);structured?.RecordMessage(item);if(reflective)reflection.RecordMessage(item);}
             }
-            activeBase[0]=new {role="system",content=((JsonElement)JsonSerializer.SerializeToElement(messages[0])).GetProperty("content").GetString()+"\n\n"+(evidenceMode?"Факты регистрирует BrainBox по результатам операций. memory_read читает разделы Facts, Hypotheses, Intentions. Для memory_write укажи section=Hypotheses или Intentions, id и text. Факт можно подтвердить только точным id и value существующей записи через field=value. Не выдавай гипотезы за факты.":reflective?reflection.WorkPrompt():project!=null?ProjectStateMemory.Instruction:structured!=null?StructuredStateMemory.Instruction:ActiveMemorySession.Instruction)};
+            activeBase[0]=new {role="system",content=((JsonElement)JsonSerializer.SerializeToElement(messages[0])).GetProperty("content").GetString()+"\n\n"+(evidenceMode?"Факты регистрирует BrainBox по результатам операций. memory_read читает разделы Facts, Hypotheses, Intentions. Для memory_write укажи section=hypotheses или intentions, id, field=value и строковый value; пустой value удаляет запись. Подтверждённые факты доступны только для чтения. Не выдавай гипотезы за факты.":reflective?reflection.WorkPrompt():project!=null?ProjectStateMemory.Instruction:structured!=null?StructuredStateMemory.Instruction:ActiveMemorySession.Instruction)};
             messages.Clear();messages.AddRange(activeBase);
             if(!reflective)messages.Add(structured!=null?new {role="user",content="MEMORY INDEX и TASK (данные):\n"+ModelContextJson.Serialize(new{index=structured.Index(),task=structured.Task()})}:project!=null?new {role="user",content="Состояние проекта и задачи (данные):\n"+ProjectStateMemory.Serialize(project.Context())}:new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
         }
-        if(evidenceMode)messages.Add(new{role="user",content="Рабочая память:\n"+WorkingText()});
+        if(evidenceMode)messages.Add(new{role="user",content=WorkingMessage()});
         var options=AdaptiveOptions.Normalize();
         AdaptiveMemoryState? adaptive=contextMode==AgentContextMode.AdaptiveMemory?new():null;
         AdaptiveMemoryArchive? archive=adaptive==null?null:new AdaptiveMemoryArchive(
@@ -780,7 +782,7 @@ public sealed class LaboratoryAgent
             {LaboratoryDiagnostics.Log("agent stopped: iteration limit");return "[Достигнут лимит рабочих итераций. Задача может быть выполнена частично.]";}
             if(reflective&&reflection.Pending&&(reflection.Version>0||modules.InitialAnalysis||evidenceMode))
             {
-                var analysisMessages=new List<object>{new{role="system",content=evidenceMemory!=null?EvidenceMemory.AnalysisInstruction:reflection.AnalysisPrompt()},new{role="user",content=evidenceMemory!=null?ReflectivePlan.Encode(new{task=activeBase.Skip(1),state=JsonSerializer.Deserialize<JsonElement>(evidenceMemory.WorkingJson),changes=evidenceMemory.Changes(),recent_operations=reflection.CycleHistory}):ReflectivePlan.Encode(new{task=activeBase.Skip(1),previous_plan=reflection.Plan,cycle=reflection.Cycle,cycle_history=reflection.CycleHistory,completion_candidate=reflection.Candidate,evidence_index=reflection.Evidence()})}};
+                var analysisMessages=new List<object>{new{role="system",content=evidenceMemory!=null?EvidenceMemory.AnalysisInstruction:reflection.AnalysisPrompt()},new{role="user",content=evidenceMemory!=null?ReflectivePlan.Encode(new{task=activeBase.Skip(1),state=JsonSerializer.Deserialize<JsonElement>(evidenceMemory.WorkingJson),changes=evidenceMemory.ChangedIds(),recent_operations=EvidenceMemory.AnalysisOperations(reflection.CycleHistory)}):ReflectivePlan.Encode(new{task=activeBase.Skip(1),previous_plan=reflection.Plan,cycle=reflection.Cycle,cycle_history=reflection.CycleHistory,completion_candidate=reflection.Candidate,evidence_index=reflection.Evidence()})}};
                 var analysisClock=Stopwatch.StartNew();
                 StatusChanged?.Invoke(this,"Анализ результата и обновление плана");
                 active!.Record("reflection-start",new{reflection.Version,analysisMessages});
@@ -843,7 +845,7 @@ public sealed class LaboratoryAgent
                 }
                 catch(Exception error){active.Record("reflection-failed",new{error=error.GetType().Name,reflection.Plan});throw;}
                 messages.Clear();messages.AddRange(activeBase);
-                if(modules.WorkingMemory&&(reflection.Version>0||evidenceMode))messages.Add(new{role="user",content="Рабочая память:\n"+WorkingText()});
+                if(modules.WorkingMemory&&(reflection.Version>0||evidenceMode))messages.Add(new{role="user",content=WorkingMessage()});
                 if(modules.Context==ContextStrategy.FullHistory)messages.AddRange(reflection.AllHistory);
                 reflection.CycleHistory.Clear();reflection.Iterations=0;reflection.Cycle++;reflection.Pending=false;
                 if(reflection.Candidate!=null&&!modules.AutomaticCompletion)
@@ -1040,6 +1042,11 @@ public sealed class LaboratoryAgent
                 LaboratoryToolResult result;
                 bool notebookChanged=false;
                 var argumentError=LaboratoryToolArgumentValidator.Validate(call.Name,call.Arguments,argumentSchemas);
+                if(evidenceMode&&call.Name=="memory_write")
+                {
+                    argumentError??=EvidenceMemory.ValidateWrite(call.Arguments);
+                    if(argumentError!=null)argumentError+=". "+EvidenceMemory.WriteHelp;
+                }
                 var validationPassed=argumentError is null;
                 var needsProcessPermission=call.Name is "run_process" or "tool_help" or "python_environment";
                 var observedPermissionStatus=!validationPassed?"NotCheckedValidationRejected":!needsProcessPermission?"NotRequired":FullAccessEnabled?"BypassedFullAccess":"ApprovalNotReached";
@@ -1060,8 +1067,10 @@ public sealed class LaboratoryAgent
                     if(reflective&&modules.WorkingMemory&&call.Name is "memory_read" or "memory_write")
                     {
                         string text=evidenceMemory!=null?evidenceMemory.Execute(call.Name,call.Arguments):call.Name=="memory_read"?reflection.MemoryRead(call.Arguments):reflection.MemoryWrite(call.Arguments);
-                        if(call.Name=="memory_write"&&!text.StartsWith("ERROR:",StringComparison.Ordinal)){SaveReflectiveMemory();SaveEvidence("model-write");}else if(evidenceMemory!=null&&text.StartsWith("ERROR:",StringComparison.Ordinal))SaveEvidence("rejected");
+                        bool unchanged=evidenceMemory!=null&&call.Name=="memory_write"&&text.Contains("\"status\":\"SuccessUnchanged\"");
+                        if(call.Name=="memory_write"&&!text.StartsWith("ERROR:",StringComparison.Ordinal)&&!unchanged){SaveReflectiveMemory();SaveEvidence("model-write");}else if(evidenceMemory!=null&&text.StartsWith("ERROR:",StringComparison.Ordinal))SaveEvidence("rejected");
                         result=new LaboratoryToolResult(text,target,IsError:text.StartsWith("ERROR:",StringComparison.Ordinal));
+                        if(unchanged)result=result with{ExplicitOutcome=LaboratoryToolOutcome.SuccessUnchanged,StateChanged=false};
                         active!.Record("memory-tool",new{call.Name,arguments=call.Arguments,result=text,version=reflection.Version});
                         if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"memory-{correlationId:N}.json"),new{call.Name,arguments=call.Arguments,result=text,version=reflection.Version,state=reflection.Document});
                     }
@@ -1211,7 +1220,7 @@ public sealed class LaboratoryAgent
                     active.Record("interruption",interruption);
                     messages.Clear();messages.AddRange(activeBase);
                     if(reflective){reflection.LastGroup=new List<object>{interruption};reflection.Pending=modules.AnalysisAfterError||modules.PeriodicAnalysis;}
-                    if(reflective)if(modules.WorkingMemory&&(reflection.Version>0||evidenceMode))messages.Add(new{role="user",content="Рабочая память:\n"+WorkingText()});
+                    if(reflective)if(modules.WorkingMemory&&(reflection.Version>0||evidenceMode))messages.Add(new{role="user",content=WorkingMessage()});
                     else if(structured!=null){messages.Add(new {role="user",content="MEMORY INDEX и TASK (данные):\n"+ModelContextJson.Serialize(new{index=structured.Index(),task=structured.Task()})});messages.AddRange(structuredWorking);messages.AddRange(structuredMemory);}
                     else if(project!=null)messages.Add(new {role="user",content="Состояние проекта и задачи (данные):\n"+ProjectStateMemory.Serialize(project.Context())});
                     else messages.Add(new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
@@ -1253,7 +1262,7 @@ public sealed class LaboratoryAgent
                 else if(!reflective&&!notebookInLastGroup)messages.Add(new {role="user",content="Записная книжка (данные):\n"+active.Notebook()});
                 if(reflective)
                 {
-                    if(modules.WorkingMemory&&(reflection.Version>0||evidenceMode))messages.Add(new{role="user",content="Рабочая память:\n"+WorkingText()});
+                    if(modules.WorkingMemory&&(reflection.Version>0||evidenceMode))messages.Add(new{role="user",content=WorkingMessage()});
                     messages.AddRange(modules.Context switch{ContextStrategy.FullHistory=>reflection.AllHistory,ContextStrategy.CurrentCycle=>reflection.CycleHistory,ContextStrategy.RecentIterations=>reflection.RecentHistory(modules.RecentIterations),_=>reflection.LastGroup});
                 }
                 else if(structured==null)messages.AddRange(turnMessages.Take(response.ToolCalls.Count+1));

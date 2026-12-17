@@ -55,13 +55,51 @@ public sealed class EvidenceMemory
     }
     public object Snapshot()=>new{facts,hypotheses,intentions,rejected};
     public object Changes()=>facts.Where(f=>f.Operation>reviewed).ToArray();
+    public string[] ChangedIds()=>facts.Where(f=>f.Operation>reviewed).Select(f=>f.Id).ToArray();
+    public static object[] AnalysisOperations(IEnumerable<object> history)
+    {
+        var calls=new Dictionary<string,(string Name,object Arguments)>(StringComparer.Ordinal);
+        var results=new List<object>();
+        foreach(var item in history)
+        {
+            var message=JsonSerializer.SerializeToElement(item);
+            if(!message.TryGetProperty("role",out var role))continue;
+            if(role.GetString()=="assistant"&&message.TryGetProperty("tool_calls",out var toolCalls)&&toolCalls.ValueKind==JsonValueKind.Array)
+                foreach(var call in toolCalls.EnumerateArray())
+                {
+                    if(!call.TryGetProperty("id",out var id)||!call.TryGetProperty("function",out var fn)||
+                       !fn.TryGetProperty("name",out var name)||!fn.TryGetProperty("arguments",out var args))continue;
+                    string? key=id.GetString(),tool=name.GetString();
+                    if(key==null||tool==null||tool is "memory_read" or "memory_write" or "history_search")continue;
+                    object arguments=args.Clone();
+                    if(args.ValueKind==JsonValueKind.String)
+                        try{using var parsed=JsonDocument.Parse(args.GetString()!);arguments=parsed.RootElement.Clone();}catch(JsonException){}
+                    calls[key]=(tool,arguments);
+                }
+            if(role.GetString()=="tool"&&message.TryGetProperty("tool_call_id",out var callId)&&
+               callId.GetString() is string keyId&&calls.Remove(keyId,out var callInfo)&&message.TryGetProperty("content",out var content))
+            {
+                string text=content.GetString()??"";
+                int? number=null;
+                if(text.StartsWith("[operation_",StringComparison.Ordinal))
+                {
+                    int end=text.IndexOf("]\n",StringComparison.Ordinal);
+                    if(end>11&&int.TryParse(text[11..end],out int parsed)){number=parsed;text=text[(end+2)..];}
+                }
+                object result=text;
+                try{using var parsed=JsonDocument.Parse(text);result=parsed.RootElement.Clone();}catch(JsonException){}
+                results.Add(new{operation=number,tool=callInfo.Name,arguments=callInfo.Arguments,result});
+            }
+        }
+        return results.ToArray();
+    }
     public void MarkReviewed()=>reviewed=operation;
     public string WorkingJson=>JsonSerializer.Serialize(new{facts,hypotheses,intentions},Options);
     static readonly JsonSerializerOptions Options=new(){Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
     public string Execute(string name,JsonElement args)
     {
         string? Value(string k)=>args.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString():null;
-        string? section=Value("section"),id=Value("id"),text=Value("text");
+        string? section=Value("section"),id=Value("id");
         if(name=="memory_read")
         {
             if(section==null)return WorkingJson;
@@ -73,20 +111,46 @@ public sealed class EvidenceMemory
         }
         if(section?.Equals("Facts",StringComparison.OrdinalIgnoreCase)==true)
         {
-            // A claim must match an existing structured fact exactly; free text cannot establish a fact.
-            if(id!=null&&Value("field")=="value"&&args.TryGetProperty("value",out var value)&&value.ValueKind==JsonValueKind.String&&
-                facts.Any(f=>f.Id==id&&f.Value==value.GetString()&&f.Status=="confirmed"))
-                return JsonSerializer.Serialize(new{status="confirmed",id},Options);
-            rejected.Add(new{id,reason="No matching confirmed structured evidence",text});
-            return "ERROR: fact requires an exact confirmed evidence id and value; store interpretations in Hypotheses.";
+            rejected.Add(new{id,reason="Confirmed facts are read-only"});
+            return "ERROR: Confirmed facts are read-only. "+WriteHelp;
         }
+        var invalid=ValidateWrite(args);
+        if(invalid!=null)return "ERROR: "+invalid+" "+WriteHelp;
         var target=section?.Equals("Hypotheses",StringComparison.OrdinalIgnoreCase)==true?hypotheses:
             section?.Equals("Intentions",StringComparison.OrdinalIgnoreCase)==true?intentions:null;
-        if(target==null||string.IsNullOrWhiteSpace(text))return "ERROR: provide Hypotheses or Intentions and text.";
-        id=string.IsNullOrWhiteSpace(id)?Guid.NewGuid().ToString("N"):id;
-        bool exists=target.ContainsKey(id);target[id]=text;
+        if(target==null||string.IsNullOrWhiteSpace(id)||Value("field")!="value"||
+           !args.TryGetProperty("value",out var val)||val.ValueKind!=JsonValueKind.String)
+            return "ERROR: "+WriteHelp;
+        string content=val.GetString()!;
+        bool exists=target.TryGetValue(id,out var previous);
+        if(content.Length==0)
+        {
+            if(!exists)return JsonSerializer.Serialize(new{status="SuccessUnchanged",id},Options);
+            target.Remove(id);
+            return JsonSerializer.Serialize(new{status="deleted",id},Options);
+        }
+        if(string.IsNullOrWhiteSpace(content))return "ERROR: value must contain text or be empty to delete. "+WriteHelp;
+        if(exists&&previous==content)return JsonSerializer.Serialize(new{status="SuccessUnchanged",id},Options);
+        target[id]=content;
         return JsonSerializer.Serialize(new{status=exists?"updated":"created",id},Options);
     }
+    public static string? ValidateWrite(JsonElement args)
+    {
+        if(args.ValueKind!=JsonValueKind.Object)return "Arguments must be an object.";
+        if(args.EnumerateObject().Any(p=>p.Name is not ("section" or "id" or "field" or "value")))return "Unexpected argument.";
+        if(!args.TryGetProperty("section",out var section)||section.ValueKind!=JsonValueKind.String||
+            section.GetString() is not ("hypotheses" or "intentions"))return "section must be hypotheses or intentions.";
+        if(!args.TryGetProperty("id",out var id)||id.ValueKind!=JsonValueKind.String||string.IsNullOrWhiteSpace(id.GetString()))return "id must be a nonempty string.";
+        if(!args.TryGetProperty("field",out var field)||field.ValueKind!=JsonValueKind.String||field.GetString()!="value")return "field must be value.";
+        if(!args.TryGetProperty("value",out var value)||value.ValueKind!=JsonValueKind.String||
+            value.GetString() is {Length:>0} text&&string.IsNullOrWhiteSpace(text))return "value must be text or an empty string for deletion.";
+        return null;
+    }
+    public const string WriteHelp="""Use section, id, field="value", value (string). Empty value deletes. Example: {"section":"hypotheses","id":"h1","field":"value","value":"Possible cause"}. Confirmed facts cannot be edited.""";
+    public static IReadOnlyList<object> MemoryTools()=>new object[]{
+        new{type="function",function=new{name="memory_read",description="Читает Facts, Hypotheses или Intentions; без section возвращает всю память.",parameters=new{type="object",properties=new{section=new{type="string"},id=new{type="string"}},additionalProperties=false}}},
+        new{type="function",function=new{name="memory_write",description="Создаёт или изменяет гипотезу или намерение. Укажи section (hypotheses или intentions), id, field=value и строковый value. Пустая строка удаляет запись. Факты изменять нельзя.",parameters=new{type="object",properties=new{section=new{type="string",@enum=new[]{"hypotheses","intentions"}},id=new{type="string"},field=new{type="string",@enum=new[]{"value"}},value=new{type="string"}},required=new[]{"section","id","field","value"},additionalProperties=false}}}
+    };
     public static string NormalizeAnalysisJson(string response)
     {
         string text=response.Trim();
@@ -140,6 +204,7 @@ public sealed class EvidenceMemory
         MarkReviewed();
     }
     public const string AnalysisInstruction="""
+        changes lists IDs of changed facts in state.facts.
         Проанализируй изменения и результаты последних операций. Оцени причины ошибок и прогресс.
         Обнови только hypotheses и intentions. Факты ведёт приложение по результатам инструментов.
         Верни JSON объект с двумя объектами hypotheses и intentions, где ключи — устойчивые идентификаторы,

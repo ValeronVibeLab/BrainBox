@@ -11,7 +11,7 @@ internal static class EvidenceRecoveryChecks
         var memory=new EvidenceMemory("workspace");
         foreach(var response in new[]{"{\"hypotheses\":{},\"intentions\":{}}",qwen,"```\r\n{\"hypotheses\":{},\"intentions\":{}}\r\n```"})
             memory.AcceptAnalysis(response);
-        memory.Execute("memory_write",JsonDocument.Parse("""{"section":"Hypotheses","id":"h","text":"kept"}""").RootElement);
+        memory.Execute("memory_write",JsonDocument.Parse("""{"section":"hypotheses","id":"h","field":"value","value":"kept"}""").RootElement);
         string previous=memory.WorkingJson;
         foreach(var response in new[]{"{\"hypotheses\":", "{\"hypotheses\":[],\"intentions\":{}}",
             "{\"facts\":[],\"hypotheses\":{},\"intentions\":{}}",
@@ -47,6 +47,15 @@ sealed class EvidenceRecoveryScript:HttpMessageHandler
             Analyses++;
             if(Analyses==1&&Work!=5||Analyses is 2 or 3&&Work!=10||Analyses==4&&Work!=15)
                 throw new Exception("Review at wrong work count");
+            if(Analyses==1)
+            {
+                using var payload=JsonDocument.Parse(root.GetProperty("messages")[1].GetProperty("content").GetString()!);
+                var operations=payload.RootElement.GetProperty("recent_operations");
+                if(operations.GetArrayLength()!=5||operations[0].GetProperty("tool").GetString()!="list_files"||
+                   operations[0].GetProperty("arguments").ValueKind!=JsonValueKind.Object||
+                   operations[0].GetProperty("operation").GetInt32()!=1)
+                    throw new Exception("Analysis operation projection invalid");
+            }
             if(Analyses==3)
             {
                 string correction=root.GetProperty("messages").EnumerateArray().Last().GetProperty("content").GetString()!;
@@ -57,9 +66,9 @@ sealed class EvidenceRecoveryScript:HttpMessageHandler
                 using var state=JsonDocument.Parse(root.GetProperty("messages")[1].GetProperty("content").GetString()!);
                 var u=state.RootElement;
                 if(u.GetProperty("state").GetProperty("hypotheses").GetProperty("h").GetString()!="kept"||
-                   u.GetProperty("changes").EnumerateArray().Any(f=>f.GetProperty("Operation").GetInt32()<=5)||
-                   !u.GetProperty("changes").EnumerateArray().Any(f=>f.GetProperty("Operation").GetInt32()==6)||
-                   !u.GetProperty("changes").EnumerateArray().Any(f=>f.GetProperty("Operation").GetInt32()==15))
+                   u.GetProperty("changes").EnumerateArray().Any(f=>f.GetString()!.StartsWith("operation_5:"))||
+                   !u.GetProperty("changes").EnumerateArray().Any(f=>f.GetString()!.StartsWith("operation_6:"))||
+                   !u.GetProperty("changes").EnumerateArray().Any(f=>f.GetString()!.StartsWith("operation_15:")))
                     throw new Exception("Unreviewed changes or prior hypotheses lost");
                 Recovered=true;
             }
@@ -75,6 +84,12 @@ sealed class EvidenceRecoveryScript:HttpMessageHandler
         else
         {
             Work++;
+            if(Work==6)
+            {
+                string context=root.GetProperty("messages").GetRawText();
+                if(!context.Contains("hypotheses")||!context.Contains("kept"))
+                    throw new Exception("Reviewed memory missing from first working request");
+            }
             if(Work==16)
             {
                 string history=root.GetProperty("messages").GetRawText();

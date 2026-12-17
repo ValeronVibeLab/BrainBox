@@ -34,7 +34,7 @@ internal sealed class ContextSettingsWindow : Window
             var button=new Button{Content=title,HorizontalAlignment=System.Windows.HorizontalAlignment.Stretch,Margin=new Thickness(0,3,0,3)};
             button.Click+=(_,_)=>{SelectedAction=key;DialogResult=true;};body.Children.Add(button);
         }
-        Heading("Режим работы");Description("Модульный агент · Full History. Первоначальный анализ и полный рабочий контекст.");
+        Heading("Режим работы");Description("Модульный агент · Full History. Первоначальный и периодический анализ настраиваются отдельно.");
         Heading("Модули агента");
         CheckBox Option(string label,bool value,Action<bool> change)
         {

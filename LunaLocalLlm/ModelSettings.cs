@@ -7,7 +7,7 @@ namespace LunaLocalLlm;
 public sealed class ModelProfile
 {
     public int ProfileVersion { get; set; }
-    public bool AutomaticContext { get; set; } = true;
+    public bool AutomaticContext { get; set; }
     public double Temperature { get; set; } = 0.7;
     public double TopP { get; set; } = 0.95;
     public int TopK { get; set; } = 40;
@@ -18,7 +18,7 @@ public sealed class ModelProfile
     public int Seed { get; set; } = -1;
     public int MaxTokens { get; set; } = 5280;
     public List<string> StopSequences { get; set; } = [];
-    public int ContextSize { get; set; } = 8192;
+    public int ContextSize { get; set; } = 32768;
     public int Threads { get; set; }
     public int PromptThreads { get; set; }
     public int BatchSize { get; set; } = 2048;

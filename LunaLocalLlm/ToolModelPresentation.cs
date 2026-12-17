@@ -1,0 +1,23 @@
+namespace LunaLocalLlm;
+
+internal static class ToolModelPresentation
+{
+    internal static string Format(string tool,LaboratoryToolResult result)
+    {
+        // Keep file contents and JSON pages byte-for-byte as delivered by their tools.
+        if(tool is not ("run_process" or "python_environment") || result.StandardOutput==null&&result.StandardError==null)
+            return result.Text;
+        var lines=new List<string>{"STATUS: "+(result.Status??result.Outcome.ToString())};
+        if(result.StateChanged is { } changed)lines.Add("STATE_CHANGED: "+changed.ToString().ToLowerInvariant());
+        if(result.ResolvedPath is { } executable)lines.Add("EXECUTABLE: "+executable);
+        if(result.WorkingDirectory is { } cwd)lines.Add("CWD: "+cwd);
+        if(result.ExitCode is { } code)lines.Add("EXIT_CODE: "+code);
+        if(result.TestSummary is { Status: not TestRunStatus.Unknown } tests)
+            lines.Add($"TESTS: {tests.Status}; total={tests.Total}; passed={tests.Passed}; failed={tests.Failed}"+(result.ExitCode==0&&tests.Status==TestRunStatus.Failed?"; WARNING: exit code 0 contradicts failed tests":""));
+        if(!string.IsNullOrEmpty(result.StandardOutput))lines.Add("STDOUT:\n"+result.StandardOutput);
+        if(!string.IsNullOrEmpty(result.StandardError))lines.Add("STDERR:\n"+result.StandardError);
+        if(result.IsError)lines.Add("ERROR: "+result.Status);
+        return string.Join("\n",lines);
+    }
+}
+

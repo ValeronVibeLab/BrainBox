@@ -1053,7 +1053,8 @@ public sealed class LaboratoryAgent
                 if(active!=null)active.Record("tool-result",new{call.Id,call.Name,arguments=call.Arguments,result});
                 var denied=result.Outcome==LaboratoryToolOutcome.Denied;if(archive!=null)archive.Record("raw-tool-result",new{correlationId,call.Id,call.Name,result});
                 resultArchive[correlationId]=result;
-                var delivery=ToolResultDelivery.Prepare(result.Text,correlationId,remainingResultCharacters);
+                var modelText=ToolModelPresentation.Format(call.Name,result);
+                var delivery=ToolResultDelivery.Prepare(modelText,correlationId,remainingResultCharacters);
                 string? contextResult=denied?null:delivery.Partial
                     ?$"[tool={call.Name}; outcome={result.Outcome}; exit_code={result.ExitCode?.ToString()??"n/a"}; target={result.Target}; "+
                      $"path={result.ResolvedPath??"n/a"}; cwd={result.WorkingDirectory??"n/a"}; state_changed={result.StateChanged?.ToString()??"unknown"}"+
@@ -1064,7 +1065,7 @@ public sealed class LaboratoryAgent
                     contextResult=$"[Tests: {tests.Status}; total={tests.Total?.ToString()??"unknown"}; passed={tests.Passed?.ToString()??"unknown"}; failed={tests.Failed?.ToString()??"unknown"}"+(result.ExitCode==0&&tests.Status==TestRunStatus.Failed?"; WARNING: exit code 0 contradicts failed tests":"")+"]\n"+contextResult;
                 if(evidence is not null)contextResult="[Process diagnostic: "+evidence+"]\n"+contextResult;
                 if(active!=null&&repetitionWarning!=null&&contextResult!=null)contextResult="[Progress warning: "+repetitionWarning+"]\n"+contextResult;
-                remainingResultCharacters=Math.Max(0,remainingResultCharacters-Math.Min(result.Text.Length,Math.Min(remainingResultCharacters,ToolResultDelivery.ResultCharacters)));
+                remainingResultCharacters=Math.Max(0,remainingResultCharacters-Math.Min(modelText.Length,Math.Min(remainingResultCharacters,ToolResultDelivery.ResultCharacters)));
                 if(delivery.Partial) LaboratoryDiagnostics.Log($"tool result limited: name={call.Name}, original_chars={result.Text.Length}, sent_chars={delivery.Text.Length}, result_id={correlationId}");
                 if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"delivery-{correlationId:N}.json"),new{tool=call.Name,result_id=correlationId,original_chars=result.Text.Length,delivered_chars=contextResult?.Length,partial=delivery.Partial,reason=delivery.Partial?"result or group character budget":null,group_remaining=remainingResultCharacters});
                 if(project!=null)project.RecordMessage(new{role="tool",tool_call_id=call.Id,content=call.Name=="history_search"&&call.Arguments.TryGetProperty("scope",out var historyScope)&&historyScope.GetString()=="messages"?"Страница истории прочитана. Полный ответ сохранён в history.jsonl.":contextResult});

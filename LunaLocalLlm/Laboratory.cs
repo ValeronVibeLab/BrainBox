@@ -362,7 +362,7 @@ public sealed class LaboratoryWorkspace
         if(path is null)return null;try{return SafeProjectPath(path);}catch{return null;}
     }
     static string? OptionalString(JsonElement args,string name)=>args.TryGetProperty(name,out var value)&&value.ValueKind==JsonValueKind.String?value.GetString():null;
-    LaboratoryToolResult ReadFile(JsonElement args){var relative=Required(args,"path");var path=SafeFilePath(relative);if(!File.Exists(path))return new("ERROR: file not found",relative,IsError:true);var text=File.ReadAllText(path);return new(text,relative);}
+    LaboratoryToolResult ReadFile(JsonElement args){var relative=Required(args,"path");var path=SafeFilePath(relative);if(!File.Exists(path))return new("ERROR: file not found",relative,IsError:true);return new(SourceTextEdit.Read(path).Text,relative);}
     static string[] ReadStringArray(JsonElement args,string name)=>args.TryGetProperty(name,out var value)&&value.ValueKind==JsonValueKind.Array?value.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()??string.Empty).ToArray():Array.Empty<string>();
     LaboratoryToolResult WriteFile(JsonElement args)
     {
@@ -374,16 +374,49 @@ public sealed class LaboratoryWorkspace
     }
     LaboratoryToolResult ReplaceText(JsonElement args)
     {
-        var relative=Required(args,"path");var oldText=Required(args,"old_text");var newText=Required(args,"new_text");var path=SafeFilePath(relative);
-        if(!File.Exists(path))return new("ERROR: file not found",relative,IsError:true);if(oldText.Length==0)return new("ERROR: old_text is empty",relative,IsError:true);
-        var before=File.ReadAllText(path);var count=before.Split(oldText,StringSplitOptions.None).Length-1;
-        if(count!=1)return new("ERROR: old_text must occur exactly once",relative,before,before,true);
-        var after=before.Replace(oldText,newText,StringComparison.Ordinal);if(before==after)return new("Replacement matched; file content is unchanged.",relative,before,after,Status:"Unchanged");File.WriteAllText(path,after);return new("OK: one fragment replaced",relative,before,after);
+        var relative=Required(args,"path");var path=SafeFilePath(relative);
+        if(!File.Exists(path))return new("ERROR: file not found",relative,IsError:true);
+        var file=SourceTextEdit.Read(path);var before=file.Text;var newText=Required(args,"new_text");
+        int start,length;
+        if(args.TryGetProperty("start_line",out _)||args.TryGetProperty("end_line",out _)||args.TryGetProperty("expected_text",out _))
+        {
+            if(args.TryGetProperty("old_text",out _))return new("ERROR: choose old_text or line range, not both",relative,IsError:true);
+            if(!args.TryGetProperty("start_line",out var a)||!a.TryGetInt32(out int first)||!args.TryGetProperty("end_line",out var b)||!b.TryGetInt32(out int last)||!args.TryGetProperty("expected_text",out _))
+                return new("ERROR: start_line, end_line and expected_text are required for range edits",relative,IsError:true);
+            var expected=Required(args,"expected_text");var lines=SourceTextEdit.Lines(before);
+            if(first<1||last<first||last>lines.Count)return new($"ERROR: invalid line range {first}-{last}; file has {lines.Count} lines",relative,IsError:true);
+            start=lines[first-1].Start;int contentEnd=lines[last-1].ContentEnd,end=lines[last-1].End;
+            var full=before[start..end];var core=before[start..contentEnd];
+            bool matchesFull=full==expected,matchesCore=core==expected;
+            if(!matchesFull&&!matchesCore)
+            {
+                var preview=core.Length>1600?core[..1600]+" [clipped]":core;
+                return new($"ERROR: expected_text does not match lines {first}-{last}; file unchanged. Actual range:\n{preview}",relative,IsError:true);
+            }
+            // Deleting whole lines removes their terminators. Otherwise preserve the final terminator
+            // when expected_text did not include it.
+            length=(newText.Length==0||matchesFull)?end-start:contentEnd-start;
+        }
+        else
+        {
+            var oldText=Required(args,"old_text");
+            if(oldText.Length==0)return new("ERROR: old_text is empty",relative,IsError:true);
+            var matches=SourceTextEdit.Matches(before,oldText);
+            if(matches.Count!=1)
+            {
+                var detail=matches.Count==0?SourceTextEdit.Closest(before,oldText):$"Match lines: {string.Join(", ",matches.Lines)}{(matches.Count>matches.Lines.Count?" (first 30)":"")}.";
+                return new($"ERROR: {(matches.Count==0?"no exact match":"multiple exact matches")}; count={matches.Count}; file unchanged.\n{detail}",relative,IsError:true);
+            }
+            start=matches.First;length=oldText.Length;
+        }
+        var after=before.Remove(start,length).Insert(start,newText);
+        if(before==after)return new("Replacement matched; file content is unchanged.",relative,before,after,Status:"Unchanged");
+        file.Write(path,after);return new("OK: one fragment replaced",relative,before,after);
     }
     LaboratoryToolResult ReplaceFile(JsonElement args)
     {
         var relative=Required(args,"path");var content=Required(args,"content");if(content.Length>250_000)return new("ERROR: content too large",relative,IsError:true);var path=SafeFilePath(relative);
-        if(!File.Exists(path))return new("ERROR: file not found",relative,IsError:true);var before=File.ReadAllText(path);if(before==content)return new("File already has the requested content; no changes made.",relative,before,content,Status:"Unchanged");File.WriteAllText(path,content);return new("OK: file replaced",relative,before,content);
+        if(!File.Exists(path))return new("ERROR: file not found",relative,IsError:true);var file=SourceTextEdit.Read(path);var before=file.Text;if(before==content)return new("File already has the requested content; no changes made.",relative,before,content,Status:"Unchanged");file.Write(path,content);return new("OK: file replaced",relative,before,content);
     }
     LaboratoryToolResult DeleteFile(JsonElement args)
     {
@@ -445,7 +478,8 @@ public sealed class LaboratoryWorkspace
     LaboratoryToolResult ReadLines(JsonElement args)
     {
         var relative=Required(args,"path");var path=SafeFilePath(relative);var start=OptionalPositive(args,"start_line",1);var count=Math.Min(OptionalPositive(args,"count",100),500);
-        var lines=File.ReadLines(path).Skip(start-1).Take(count).Select((line,index)=>$"{start+index}: {line}");return new(string.Join("\n",lines),relative);
+        var text=SourceTextEdit.Read(path).Text;var spans=SourceTextEdit.Lines(text);
+        var lines=spans.Skip(start-1).Take(count).Select((line,index)=>$"{start+index}: {text[line.Start..line.ContentEnd]}");return new(string.Join("\n",lines),relative);
     }
     LaboratoryToolResult BinaryInfo(JsonElement args)
     {
@@ -1145,7 +1179,7 @@ public sealed class LaboratoryAgent
         Tool("list_files","Обзор каталога. Пути items относительно workspace_root, даже при заданном path. Служебные каталоги показываются без обхода. depth 1–8, offset и limit для страниц.",new {type="object",properties=new {path=new {type="string"},depth=new {type="integer"},offset=new {type="integer"},limit=new {type="integer"},pattern=new {type="string"},extension=new {type="string"}},additionalProperties=false}),
         Tool("read_file","Читает существующий текстовый файл. Относительный path считается от workspace root; абсолютный путь допустим внутри него при включённом ограничении рабочей папкой.",new {type="object",properties=new {path=new {type="string"}},required=new[]{"path"},additionalProperties=false}),
         Tool("write_file","Создаёт новый текстовый файл и отсутствующие родительские каталоги. Не перезаписывает существующий файл; для него используй replace_text или replace_file. При включённом ограничении путь должен оставаться внутри workspace.",new {type="object",properties=new {path=new {type="string"},content=new {type="string"}},required=new[]{"path","content"},additionalProperties=false}),
-        Tool("replace_text","Изменяет существующий файл, заменяя ровно одно точное вхождение old_text на new_text. Если новое содержимое совпадает с исходным, возвращает успешный результат без изменения.",new {type="object",properties=new {path=new {type="string"},old_text=new {type="string"},new_text=new {type="string"}},required=new[]{"path","old_text","new_text"},additionalProperties=false}),
+        Tool("replace_text","Точная замена одного old_text или строк start_line..end_line включительно с точным expected_text. Укажи только один способ. Строки с 1; expected_text может включать последний перевод строки. Пустой new_text удаляет диапазон. При отказе вернёт диагностику.",new {type="object",properties=new {path=new {type="string"},old_text=new {type="string"},start_line=new {type="integer"},end_line=new {type="integer"},expected_text=new {type="string"},new_text=new {type="string"}},required=new[]{"path","new_text"},additionalProperties=false}),
         Tool("replace_file","Полностью заменяет содержимое существующего текстового файла. Идентичное содержимое не переписывает и сообщает об отсутствии изменений.",new {type="object",properties=new {path=new {type="string"},content=new {type="string"}},required=new[]{"path","content"},additionalProperties=false}),
         Tool("delete_file","Удаляет существующий файл по правилам текущего ограничения рабочей папкой.",new {type="object",properties=new {path=new {type="string"}},required=new[]{"path"},additionalProperties=false}),
         Tool("move_file","Перемещает или переименовывает файл. Не перезаписывает назначение; целевой каталог должен существовать.",new {type="object",properties=new {source_path=new {type="string"},destination_path=new {type="string"}},required=new[]{"source_path","destination_path"},additionalProperties=false}),
@@ -1154,7 +1188,7 @@ public sealed class LaboratoryAgent
         Tool("search_text","Поиск текста в исходниках. offset и limit задают страницу совпадений.",new {type="object",properties=new {query=new {type="string"},path=new {type="string"},depth=new {type="integer"},offset=new {type="integer"},limit=new {type="integer"}},required=new[]{"query"},additionalProperties=false}),
         Tool("file_info","Возвращает размер, расширение и дату изменения файла.",new {type="object",properties=new {path=new {type="string"}},required=new[]{"path"},additionalProperties=false}),
         Tool("compare_files","Сравнивает два текстовых файла и возвращает краткий diff.",new {type="object",properties=new {left_path=new {type="string"},right_path=new {type="string"}},required=new[]{"left_path","right_path"},additionalProperties=false}),
-        Tool("read_lines","Читает строки файла или продолжение результата по result_id и offset_chars. stream=stdout/stderr читает полный вывод процесса.",new {type="object",properties=new {path=new {type="string"},start_line=new {type="integer"},count=new {type="integer"},result_id=new {type="string"},offset_chars=new {type="integer"},max_chars=new {type="integer"},stream=new {type="string",@enum=new[]{"stdout","stderr"}}},additionalProperties=false}),
+        Tool("read_lines","Читает строки файла с номерами от 1, сохраняя пробелы, или продолжение результата по result_id и offset_chars. stream=stdout/stderr читает полный вывод процесса.",new {type="object",properties=new {path=new {type="string"},start_line=new {type="integer"},count=new {type="integer"},result_id=new {type="string"},offset_chars=new {type="integer"},max_chars=new {type="integer"},stream=new {type="string",@enum=new[]{"stdout","stderr"}}},additionalProperties=false}),
         Tool("binary_info","Возвращает размер и первые байты бинарного файла, не загружая всё содержимое.",new {type="object",properties=new {path=new {type="string"}},required=new[]{"path"},additionalProperties=false}),
         Tool("copy_path","Копирует файл или каталог; целевой путь не должен существовать. Символические ссылки и junctions не копируются.",new {type="object",properties=new {source_path=new {type="string"},destination_path=new {type="string"}},required=new[]{"source_path","destination_path"},additionalProperties=false}),
         Tool("move_path","Перемещает файл или каталог.",new {type="object",properties=new {source_path=new {type="string"},destination_path=new {type="string"}},required=new[]{"source_path","destination_path"},additionalProperties=false}),

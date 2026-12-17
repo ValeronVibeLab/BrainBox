@@ -74,6 +74,7 @@ var tests = new (string Name, Action Body)[]
     ,("Laboratory process cwd with Unicode path", LaboratoryProcessWorkingDirectory)
     ,("Tool delivery and project pagination",ToolDeliveryAndProjectPagination)
     ,("Workspace paths and process failure evidence",WorkspacePathAndFailureEvidence)
+    ,("Safe source editing and whitespace diagnostics",SafeSourceEditing)
     ,("Laboratory validates tool schemas before execution", LaboratoryToolArgumentSchemas)
     ,("Laboratory allows text-only completion and bounds mutation correction", LaboratoryTaskGuardAutonomy)
 };
@@ -753,6 +754,46 @@ static void WithLaboratory(Action<string,string> test)
     try{test(root,history);}finally{try{Directory.Delete(basePath,true);}catch{}}
 }
 
+
+static void SafeSourceEditing()
+{
+    var definitions=LaboratoryAgent.Definitions();
+    var current=System.Text.Json.JsonSerializer.SerializeToElement(definitions).EnumerateArray().Single(x=>x.GetProperty("function").GetProperty("name").GetString()=="replace_text").GetRawText();
+    var previous=System.Text.Json.JsonSerializer.Serialize(new{type="function",function=new{name="replace_text",description="Изменяет существующий файл, заменяя ровно одно точное вхождение old_text на new_text. Если новое содержимое совпадает с исходным, возвращает успешный результат без изменения.",parameters=new{type="object",properties=new{path=new{type="string"},old_text=new{type="string"},new_text=new{type="string"}},required=new[]{"path","old_text","new_text"},additionalProperties=false}}});
+    Console.WriteLine($"replace_text serialized JSON chars: before={previous.Length}, after={current.Length}");
+    WithLaboratory((root,history)=>
+    {
+        var ws=new LaboratoryWorkspace(root,history);
+        var path=Path.Combine(root,"snake.py");
+        LaboratoryToolResult Call(string name,object args)=>ws.Execute(name,System.Text.Json.JsonSerializer.SerializeToElement(args));
+        void Reset(string text)=>File.WriteAllText(path,text,new System.Text.UTF8Encoding(true));
+        Reset("def move():\r\n    step()\r\n    \r\n    step()\r\n");
+        var original=File.ReadAllBytes(path);
+        var duplicate=Call("replace_text",new{path="snake.py",old_text="    step()",new_text=""});
+        True(duplicate.IsError&&duplicate.Text.Contains("count=2")&&duplicate.Text.Contains("2, 4"),"duplicate locations missing");
+        True(original.SequenceEqual(File.ReadAllBytes(path)),"failed edit modified file");
+        var mismatch=Call("replace_text",new{path="snake.py",old_text="def move():\n    step()\n\n    step()",new_text=""});
+        True(mismatch.IsError&&mismatch.Text.Contains("no exact match")&&mismatch.Text.Contains("CRLF=")&&mismatch.Text.Contains("Closest candidate"),"whitespace diagnosis missing");
+        True(Call("read_file",new{path="snake.py"}).Text.Contains("    \r\n"),"read_file lost whitespace");
+        True(Call("read_lines",new{path="snake.py",start_line=3,count=2}).Text.Contains("3:     "),"read_lines lost whitespace");
+        var stale=Call("replace_text",new{path="snake.py",start_line=4,end_line=4,expected_text="wrong",new_text=""});
+        True(stale.IsError&&stale.Text.Contains("step()")&&original.SequenceEqual(File.ReadAllBytes(path)),"stale range changed file");
+        var deleted=Call("replace_text",new{path="snake.py",start_line=3,end_line=4,expected_text="    \r\n    step()",new_text=""});
+        True(!deleted.IsError&&File.ReadAllText(path)=="def move():\r\n    step()\r\n","range deletion failed");
+        True(File.ReadAllBytes(path).Take(3).SequenceEqual(new byte[]{0xef,0xbb,0xbf}),"BOM lost");
+        var replacement=Call("replace_text",new{path="snake.py",start_line=2,end_line=2,expected_text="    step()",new_text="\tmove()"});
+        True(!replacement.IsError&&File.ReadAllText(path)=="def move():\r\n\tmove()\r\n","range replacement failed");
+        var noChange=Call("replace_text",new{path="snake.py",old_text="\tmove()",new_text="\tmove()"});
+        True(!noChange.IsError&&noChange.Outcome==LaboratoryToolOutcome.SuccessUnchanged,"unchanged outcome missing");
+        var exact=Call("replace_text",new{path="snake.py",old_text="\tmove()",new_text="\tadvance()"});
+        True(!exact.IsError&&File.ReadAllText(path).Contains("\tadvance()"),"exact edit failed: "+exact.Text+" / "+File.ReadAllText(path));
+        var missing=Call("replace_text",new{path="snake.py",old_text="    advance()",new_text=""});
+        True(missing.IsError&&missing.Text.Contains("tabs="),"tab diagnostic missing");
+        File.WriteAllText(path,"a\nb\r\nc\n",new System.Text.UnicodeEncoding(false,true,true));
+        True(!Call("replace_text",new{path="snake.py",start_line=2,end_line=2,expected_text="b",new_text="B"}).IsError,"UTF16 edit failed");
+        True(File.ReadAllText(path)=="a\nB\r\nc\n"&&File.ReadAllBytes(path).Take(2).SequenceEqual(new byte[]{0xff,0xfe}),"mixed endings or encoding lost");
+    });
+}
 
 static void WorkspacePathAndFailureEvidence()
 {

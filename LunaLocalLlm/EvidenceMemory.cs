@@ -87,19 +87,49 @@ public sealed class EvidenceMemory
         bool exists=target.ContainsKey(id);target[id]=text;
         return JsonSerializer.Serialize(new{status=exists?"updated":"created",id},Options);
     }
+    public static string NormalizeAnalysisJson(string response)
+    {
+        string text=response.Trim();
+        if(!text.StartsWith("```",StringComparison.Ordinal))return text;
+        var match=System.Text.RegularExpressions.Regex.Match(text,
+            @"^```(?:json)?[ \t]*\r?\n(?<json>[\s\S]*?)\r?\n```[ \t]*$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        if(!match.Success)throw new FormatException("Expected a single JSON Markdown block without surrounding text.");
+        return match.Groups["json"].Value;
+    }
     public void AcceptAnalysis(string json)
     {
         JsonObject doc;
-        try{doc=JsonNode.Parse(json) as JsonObject??throw new FormatException("Expected object.");}
-        catch(JsonException error){throw new FormatException("Invalid JSON.",error);}
-        if(doc.Any(p=>p.Key is not ("hypotheses" or "intentions")))throw new FormatException("Only hypotheses and intentions may be revised.");
+        try
+        {
+            string normalized=NormalizeAnalysisJson(json);
+            using var parsed=JsonDocument.Parse(normalized);
+            void CheckUnique(JsonElement element)
+            {
+                if(element.ValueKind==JsonValueKind.Object)
+                {
+                    var keys=new HashSet<string>(StringComparer.Ordinal);
+                    foreach(var property in element.EnumerateObject())
+                    {
+                        if(!keys.Add(property.Name))throw new FormatException("Duplicate JSON property: "+property.Name);
+                        CheckUnique(property.Value);
+                    }
+                }
+                else if(element.ValueKind==JsonValueKind.Array)
+                    foreach(var item in element.EnumerateArray())CheckUnique(item);
+            }
+            CheckUnique(parsed.RootElement);
+            doc=JsonNode.Parse(normalized) as JsonObject??throw new FormatException("Expected a JSON object.");
+        }
+        catch(JsonException error){throw new FormatException($"Invalid JSON at line {error.LineNumber}, byte {error.BytePositionInLine}: {error.Message} Return a valid JSON object with hypotheses and intentions.",error);}
+        if(doc.Any(p=>p.Key is not ("hypotheses" or "intentions")))throw new FormatException("Only hypotheses and intentions may be revised; remove other properties.");
         Dictionary<string,string> Read(string key)
         {
-            if(doc[key] is not JsonObject obj)throw new FormatException("Expected object: "+key);
+            if(doc[key] is not JsonObject obj)throw new FormatException("Expected object: "+key+". Supply both hypotheses and intentions as objects.");
             var result=new Dictionary<string,string>(StringComparer.Ordinal);
             foreach(var p in obj)
                 if(p.Value is not JsonValue v||!v.TryGetValue<string>(out var s)||string.IsNullOrWhiteSpace(s))
-                    throw new FormatException("Expected nonempty text in "+key);
+                    throw new FormatException("Expected nonempty string values in "+key);
                 else result[p.Key]=s;
             return result;
         }

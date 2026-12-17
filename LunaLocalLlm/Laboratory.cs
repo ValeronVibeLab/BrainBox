@@ -792,6 +792,7 @@ public sealed class LaboratoryAgent
                 {
                     var previous=reflection.Plan;
                     ToolChatResult analysis;
+                    string? evidenceFailure=null;
                     var attemptMessages=new List<object>(analysisMessages);
                     for(int attempt=0;;attempt++)
                     {
@@ -804,19 +805,36 @@ public sealed class LaboratoryAgent
                         active.Record("analysis-response",new{attempt,analysis.Content,analysis.FinishReason,analysis.PromptTokens,analysis.CompletionTokens,elapsedMs=attemptClock.ElapsedMilliseconds});
                         try
                         {
-                            if(analysis.ToolCalls.Count!=0||string.IsNullOrWhiteSpace(analysis.Content)||analysis.FinishReason=="length")throw new FormatException("Incomplete reflective plan.");
+                            if(analysis.ToolCalls.Count!=0||string.IsNullOrWhiteSpace(analysis.Content)||analysis.FinishReason=="length")throw new FormatException(evidenceMode?(analysis.FinishReason=="length"?"Response was truncated. Return a shorter JSON object.":analysis.ToolCalls.Count!=0?"Tool calls are not allowed. Return a JSON object only.":"Empty response. Return a JSON object."):"Incomplete reflective plan.");
                             if(evidenceMemory!=null){evidenceMemory.AcceptAnalysis(analysis.Content);reflection.AcceptEvidence(evidenceMemory.WorkingJson);SaveEvidence("analysis-accepted");}
                             else reflection.Accept(analysis.Content);
                             SaveReflectiveMemory();
                             break;
                         }
-                        catch(FormatException error) when(attempt<4)
+                        catch(FormatException error) when(attempt<(evidenceMode?1:4))
                         {
                             active.Record("plan-validation-failed",new{attempt,error=error.Message});
                             if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"validation-{reflection.Version+1:D5}-{attempt}.json"),new{attempt,error=error.Message});
                             attemptMessages.Add(new{role="assistant",content=analysis.Content});
-                            attemptMessages.Add(new{role="user",content="Редакция памяти отклонена валидатором: "+error.Message+" Верни исправленный JSON с включёнными разделами согласно инструкции анализа."});
+                            attemptMessages.Add(new{role="user",content=evidenceMode
+                                ?"Ответ отклонён: "+error.Message+" Верни только JSON-объект с объектами hypotheses и intentions, содержащими строковые значения. Удали лишний текст и Markdown."
+                                :"Редакция памяти отклонена валидатором: "+error.Message+" Верни исправленный JSON с включёнными разделами согласно инструкции анализа."});
                         }
+                        catch(FormatException error) when(evidenceMode)
+                        {
+                            evidenceFailure=error.Message;
+                            active.Record("plan-validation-failed",new{attempt,error=error.Message});
+                            break;
+                        }
+                    }
+                    if(evidenceFailure!=null)
+                    {
+                        active.Record("reflection-failed",new{reason=evidenceFailure,attempts=2,continue_work=true});
+                        if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"analysis-failed-{Guid.NewGuid():N}.json"),
+                            new{phase="analysis-failed",reason=evidenceFailure,attempts=2,continued=true,state=evidenceMemory!.Snapshot(),changes=evidenceMemory.Changes()});
+                        // Schedule the next attempt after another interval. Keep the cycle history and unreviewed changes.
+                        reflection.Iterations=0;reflection.Pending=false;
+                        continue;
                     }
                     complete=reflection.Complete||reflection.Blocked;
                     active.Record("reflection-cycle",new{reflection.Cycle,history=reflection.CycleHistory,candidate=reflection.Candidate});

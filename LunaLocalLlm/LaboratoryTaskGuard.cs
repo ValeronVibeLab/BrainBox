@@ -57,7 +57,8 @@ public sealed class LaboratoryTaskGuard
         if(outcome==LaboratoryToolOutcome.Denied){ExecutionDenied=true;return;}
         if(!IsMutatingTool(tool)){UsedReadOnlyTool=true;return;}
         if(isError){FailedMutation=true;LastMutationFailure=result;}
-        else if(stateChanged==true||outcome==LaboratoryToolOutcome.SuccessChanged)SuccessfulMutation=true;
+        else if(stateChanged==true||stateChanged==null&&outcome==LaboratoryToolOutcome.SuccessChanged)
+        {SuccessfulMutation=true;LatestTests=null;}
     }
 
     public LaboratoryCompletionDecision EvaluateText(string content)

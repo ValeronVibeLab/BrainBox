@@ -3,6 +3,11 @@ using LunaLocalLlm;
 
 var tests = new (string Name, Action Body)[]
 {
+    ("Process test report parsing", EfficiencyTestReports),
+    ("State and test completion evidence", EfficiencyCompletion),
+    ("Explicit process encodings and raw bytes", EfficiencyEncodings),
+    ("Compact process presentation", EfficiencyPresentation),
+    ("Full development history activity exclusion", EfficiencyHistory),
     ("Markdown", () => Equal("Заголовок\nжирный и курсив\nпункт\nссылка", Display("# Заголовок\n**жирный** и *курсив*\n- пункт\n[ссылка](https://example.org)"))),
     ("Emoji", () => Equal("Привет, мир!", Display("Привет, мир! 👋🏻✨"))),
     ("Russian", () => Equal("Ёжик живёт в лесу. Температура минус пять.", Display("Ёжик живёт в лесу. Температура минус пять."))),
@@ -858,4 +863,60 @@ static void ToolDeliveryAndProjectPagination()
         using var matches=System.Text.Json.JsonDocument.Parse(search.Text);
         True(matches.RootElement.GetProperty("has_more").GetBoolean(),"search pagination missing");
     });
+}
+
+static void EfficiencyTestReports()
+{
+    var unit=TestOutputParser.Parse("Ran 3 tests in 0.012s\n\nFAILED (failures=1)\n");
+    True(unit.Status==TestRunStatus.Failed&&unit.Total==3&&unit.Passed==2&&unit.Failed==1,"unittest summary");
+    var pytest=TestOutputParser.Parse("=== 2 passed, 1 failed in 0.12s ===");
+    True(pytest.Status==TestRunStatus.Failed&&pytest.Total==3,"pytest summary");
+    var dotnet=TestOutputParser.Parse("Failed! - Failed: 1, Passed: 2, Skipped: 0, Total: 3, Duration: 12 ms");
+    True(dotnet.Status==TestRunStatus.Failed&&dotnet.Passed==2,"dotnet summary");
+    True(TestOutputParser.Parse("a failed attempt, passed later").Status==TestRunStatus.Unknown,"loose word detection");
+    True(TestOutputParser.Parse("hello",false).Status==TestRunStatus.NotApplicable,"non-test command");
+}
+static void EfficiencyCompletion()
+{
+    var guard=new LaboratoryTaskGuard("Исправь файл и запусти тесты.");
+    guard.RecordToolResult("replace_text",false,"unchanged",LaboratoryToolOutcome.SuccessUnchanged,false);
+    True(!guard.SuccessfulMutation,"unchanged counted as mutation");
+    guard.RecordToolResult("write_file",false,"changed",LaboratoryToolOutcome.SuccessChanged,true);
+    True(guard.EvaluateText("done")==LaboratoryCompletionDecision.TestsUnconfirmed,"tests not required");
+    guard.RecordToolResult("run_process",false,"exit 0",LaboratoryToolOutcome.Success,null,new(TestRunStatus.Failed,3,2,1));
+    True(guard.EvaluateText("done")==LaboratoryCompletionDecision.TestsFailed,"failed tests ignored");
+    guard.RecordToolResult("run_process",false,"passed",LaboratoryToolOutcome.Success,null,new(TestRunStatus.Passed,3,3,0));
+    True(guard.EvaluateText("done")==LaboratoryCompletionDecision.Accept,"passing test rerun rejected");
+}
+static void EfficiencyEncodings()=>WithProcessRunner((runner,root)=>
+{
+    foreach(var item in new[]{("utf-8","d09fd180d0b8d0b2d0b5d182"),("windows-1251","cff0e8e2e5f2"),("cp866","8fe0a8a2a5e2")})
+    {
+        var request=System.Text.Json.JsonSerializer.Serialize(new{executable="python",arguments=new[]{"-c","import sys; sys.stdout.buffer.write(bytes.fromhex('"+item.Item2+"'))"},output_encoding=item.Item1});
+        var result=Run(runner,request);
+        True(!result.IsError&&result.StandardOutput=="Привет","decode "+item.Item1);
+        True(result.StandardOutputReference!=null&&File.Exists(result.StandardOutputReference+".raw"),"raw output missing");
+        Equal(item.Item2,Convert.ToHexString(File.ReadAllBytes(result.StandardOutputReference+".raw")).ToLowerInvariant());
+    }
+});
+static void EfficiencyPresentation()=>WithProcessRunner((runner,root)=>
+{
+    var request=System.Text.Json.JsonSerializer.Serialize(new{executable="python",arguments=new[]{"-c","print('=== 2 passed, 1 failed in 0.12s ===')"}});
+    var result=Run(runner,request);
+    var compact=ToolModelPresentation.Format("run_process",result);
+    if(Environment.GetEnvironmentVariable("BRAINBOX_EFFICIENCY_MEASURE_DIR") is {Length:>0} folder)
+    {
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder,"before.txt"),result.Text,new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(folder,"after.txt"),compact,new System.Text.UTF8Encoding(false));
+    }
+    True(result.ExitCode==0&&result.TestSummary?.Status==TestRunStatus.Failed,"exit/test disagreement");
+    True(compact.Contains("EXIT_CODE: 0")&&compact.Contains("contradicts failed tests")&&!compact.Contains("STDOUT_FILE"),"diagnostic fields leaked");
+    Console.WriteLine($"MEASURE process result: before={result.Text.Length} chars, after={compact.Length} chars; UTF8 bytes before={System.Text.Encoding.UTF8.GetByteCount(result.Text)}, after={System.Text.Encoding.UTF8.GetByteCount(compact)}; tokenizer unavailable");
+});
+static void EfficiencyHistory()
+{
+    var history=new[]{new ChatMessage("user","task"),new ChatMessage("activity","progress"){AgentIteration=1},new ChatMessage("assistant","done")};
+    var result=InstructionComposer.FullDevelopmentHistory(history,true,"same","same");
+    True(result.Count==3&&!result.Any(m=>m.role=="activity")&&result[0].content.Split("same").Length==2,"history or instruction duplication");
 }

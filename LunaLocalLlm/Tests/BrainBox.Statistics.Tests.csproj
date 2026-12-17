@@ -17,6 +17,8 @@
     <Compile Include="..\ToolArgumentDiagnostics.cs" Link="ToolArgumentDiagnostics.cs" />
     <Compile Include="..\LaboratoryGenerationBudget.cs" Link="LaboratoryGenerationBudget.cs" />
     <Compile Include="..\LaboratorySupplementQueue.cs" Link="LaboratorySupplementQueue.cs" />
+    <Compile Include="..\TestOutputParser.cs" Link="TestOutputParser.cs" />
+    <Compile Include="..\ChatMessage.cs" Link="ChatMessage.cs" />
     <Compile Include="..\InstructionComposer.cs" Link="InstructionComposer.cs" />
     <Compile Include="..\WindowsShortPath.cs" Link="WindowsShortPath.cs" />
   </ItemGroup>

@@ -8,7 +8,7 @@ public sealed record TestRunSummary(TestRunStatus Status,int? Total=null,int? Pa
 public static class TestOutputParser
 {
     static int Number(Match m,string group)=>int.Parse(m.Groups[group].Value,System.Globalization.CultureInfo.InvariantCulture);
-    public static TestRunSummary Parse(string output)
+    public static TestRunSummary Parse(string output,bool testsExpected=true)
     {
         // Only recognize complete summary lines, never isolated words in test output.
         var dot=Regex.Matches(output,@"(?im)^\s*(?:Passed!|Failed!|Skipped!)\s*-\s*Failed:\s*(?<failed>\d+),\s*Passed:\s*(?<passed>\d+),\s*Skipped:\s*(?<skipped>\d+),\s*Total:\s*(?<total>\d+)\b");
@@ -34,7 +34,7 @@ public static class TestOutputParser
             int failed=Count("failures")+Count("errors"),skipped=Count("skipped")+Count("expected failures")+Count("unexpected successes");
             return new(m.Groups["status"].Value=="FAILED"?TestRunStatus.Failed:total>skipped?TestRunStatus.Passed:TestRunStatus.Unknown,total,Math.Max(0,total-failed-skipped),failed);
         }
-        return new(TestRunStatus.Unknown);
+        return new(testsExpected?TestRunStatus.Unknown:TestRunStatus.NotApplicable);
     }
 }
 

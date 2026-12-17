@@ -1,9 +1,15 @@
 namespace LunaLocalLlm;
 
-internal static class ToolModelPresentation
+public static class ToolModelPresentation
 {
-    internal static string Format(string tool,LaboratoryToolResult result)
+    public static string Format(string tool,LaboratoryToolResult result)
     {
+        if(tool=="python_environment")
+        {
+            var environmentLines=result.Text.Split('\n');int output=Array.FindIndex(environmentLines,line=>line.TrimEnd('\r')=="STDOUT:");
+            if(output<0)return result.Text;
+            return string.Join("\n",environmentLines.Take(output).Where(line=>!line.StartsWith("STDOUT_FILE:",StringComparison.Ordinal)&&!line.StartsWith("STDERR_FILE:",StringComparison.Ordinal)&&!line.StartsWith("COMMAND:",StringComparison.Ordinal)&&!line.StartsWith("DURATION_MS:",StringComparison.Ordinal)).Concat(environmentLines.Skip(output)));
+        }
         // Keep file contents and JSON pages byte-for-byte as delivered by their tools.
         if(tool is not ("run_process" or "python_environment") || result.StandardOutput==null&&result.StandardError==null)
             return result.Text;

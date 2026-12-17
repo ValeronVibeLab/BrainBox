@@ -884,6 +884,12 @@ public sealed class LaboratoryAgent
             catch(Exception error){LaboratoryDiagnostics.Log($"model turn {step} failed after {clock.Elapsed.TotalSeconds:0.0}s: {error.GetType().Name}: {error.Message}");Trace("model_response",step,turnId,"llama-server",token.IsCancellationRequested?"Cancelled":"Failed",target:"chat completion",result:$"{error.GetType().Name}: {error.Message}",maxTokens:turnMaxTokens,durationMilliseconds:(long)clock.Elapsed.TotalMilliseconds,metricAvailability:"token usage unavailable because no response was received",exceptionType:error.GetType().FullName,exceptionHResult:error.HResult,diagnosticDetail:error.ToString(),isError:true);throw;}
             LaboratoryDiagnostics.Log($"model turn {step}: model={modelName}, max_tokens={turnMaxTokens}, elapsed={clock.Elapsed.TotalSeconds:0.0}s, finish={response.FinishReason??"null"}, prompt_tokens={response.PromptTokens?.ToString()??"null"}, completion_tokens={response.CompletionTokens?.ToString()??"null"}, tool_calls={response.ToolCalls.Count}, content_chars={response.Content.Length}");
             Trace("model_response",step,turnId,"llama-server","Received",target:"chat completion",parameters:JsonSerializer.Serialize(response.ToolCalls.Select(call=>new{call.Id,call.Name})),result:response.Content,maxTokens:turnMaxTokens,promptTokens:response.PromptTokens,completionTokens:response.CompletionTokens,toolCallCount:response.ToolCalls.Count,finishReason:response.FinishReason,durationMilliseconds:(long)clock.Elapsed.TotalMilliseconds,metricAvailability:response.PromptTokens is null||response.CompletionTokens is null?"partial: server did not report all usage values":"exact server-reported usage",contextMessageCount:turnContext.Length,toolDefinitionCount:tools.Count);
+            if(inspect&&(response.Message.TryGetProperty("reasoning_content",out _)||response.Message.TryGetProperty("reasoning",out _)))
+            {
+                response.Message.TryGetProperty("reasoning_content",out var reasoningContent);
+                response.Message.TryGetProperty("reasoning",out var reasoning);
+                ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"reasoning-{step:D5}.json"),new{reasoning_content=reasoningContent.ValueKind==JsonValueKind.Undefined?null:(object)reasoningContent,reasoning=reasoning.ValueKind==JsonValueKind.Undefined?null:(object)reasoning});
+            }
             if(archive!=null)archive.Record("agent-response",new{response.Message,response.FinishReason,response.PromptTokens,response.CompletionTokens});
             if(contextMode==AgentContextMode.ActiveMemory&&reviewTracker.AwaitingResponse)
                 ReviewTrace("model-reaction",new{response.Content,toolCalls=response.ToolCalls.Select(c=>new{c.Name,arguments=c.Arguments})});
@@ -929,7 +935,10 @@ public sealed class LaboratoryAgent
                 continue;
             }
             if(response.ToolCalls.Count>0&&!string.IsNullOrWhiteSpace(response.Content))
+            {
+                workspace.RecordOperation(new LaboratoryOperation{RequestId=requestId,TurnId=turnId,AgentStep=step,Actor="BrainBox",ModelName=modelName,Tool="model_text",Status="Intermediate",DiagnosticStage="model_intermediate_text",Result=response.Content});
                 IntermediateText?.Invoke(step,response.Content);
+            }
             if(response.ToolCalls.Count==0)
             {
                 if(active!=null&&reviewTracker.AwaitingResponse)ReviewTrace("instruction-ignored",new{reason="text response without memory update"});
@@ -1074,6 +1083,11 @@ public sealed class LaboratoryAgent
                      $"path={result.ResolvedPath??"n/a"}; cwd={result.WorkingDirectory??"n/a"}; state_changed={result.StateChanged?.ToString()??"unknown"}"+
                      (result.StandardOutputReference!=null?$"; read_lines stream=stdout/stderr with result_id={correlationId:D}":"")+"]\n"+delivery.Text
                     :delivery.Text;
+                if(delivery.Partial&&modelText!=result.Text&&contextResult!=null)
+                {
+                    int newline=delivery.Text.IndexOf('\n');
+                    if(newline>=0)contextResult=$"[Неполный компактный результат; оригинал: read_lines result_id={correlationId:D}, offset_chars=0. Ниже фрагмент компактного представления.]\n"+delivery.Text[(newline+1)..];
+                }
                 var evidence=LaboratoryActionMonitor.FailureEvidence(result.StandardError??"",result.IsError,result.ExitCode);
                 if(result.TestSummary is { Status: not TestRunStatus.Unknown and not TestRunStatus.NotApplicable } tests&&contextResult!=null&&modelText==result.Text)
                     contextResult=$"[Tests: {tests.Status}; total={tests.Total?.ToString()??"unknown"}; passed={tests.Passed?.ToString()??"unknown"}; failed={tests.Failed?.ToString()??"unknown"}"+(result.ExitCode==0&&tests.Status==TestRunStatus.Failed?"; WARNING: exit code 0 contradicts failed tests":"")+"]\n"+contextResult;

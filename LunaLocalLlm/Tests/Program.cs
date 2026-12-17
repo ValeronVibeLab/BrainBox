@@ -53,7 +53,7 @@ Check(readOnlyTask.EvaluateText("Файл прочитан.")==LaboratoryComplet
 
 var successfulChange = new LaboratoryTaskGuard("Исправь ошибку в main.py.");
 successfulChange.RecordToolResult("read_file",false,"content");
-successfulChange.RecordToolResult("replace_text",false,"changed");
+successfulChange.RecordToolResult("replace_text",false,"changed",LaboratoryToolOutcome.SuccessChanged,true);
 Check(successfulChange.SuccessfulMutation,"Successful write must be tracked separately from reading.");
 Check(successfulChange.EvaluateText("Файл исправлен.")==LaboratoryCompletionDecision.Accept,"Confirmed mutation must allow the final answer.");
 

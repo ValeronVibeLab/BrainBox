@@ -162,6 +162,7 @@ try
     if(searchHandler.SearchBodies.Count!=2)throw new Exception("Both search modes not exercised");
     Console.WriteLine("PASS: Search and recent results verified in transmitted requests and Context Inspector.");
 
+    await ToolEfficiencyChecks.Run(root);
     await ProjectStateChecks.Run(root);
     await StructuredChecks.Run(root);
     await ReflectiveChecks.Run(root);

@@ -72,6 +72,7 @@ var tests = new (string Name, Action Body)[]
     ,("Laboratory tool help and Python environment", LaboratoryToolHelpAndPythonEnvironment)
     ,("Laboratory structured outcomes and absolute paths", LaboratoryStructuredOutcomesAndPaths)
     ,("Laboratory process cwd with Unicode path", LaboratoryProcessWorkingDirectory)
+    ,("Tool delivery and project pagination",ToolDeliveryAndProjectPagination)
     ,("Laboratory validates tool schemas before execution", LaboratoryToolArgumentSchemas)
     ,("Laboratory allows text-only completion and bounds mutation correction", LaboratoryTaskGuardAutonomy)
 };
@@ -515,7 +516,7 @@ static void LaboratoryCompleteProcessOutput()
         True(File.Exists(path),"full output file missing");
         var full=File.ReadAllText(path);
         True(full.StartsWith("BEGIN")&&full.Contains("END")&&full.Length>100000,"full output was truncated");
-        True(result.Text.Contains("middle omitted")&&result.Text.Contains("END"),"preview lost end of output");
+        True(result.Text.Contains("BEGIN")&&result.Text.Contains("END")&&result.Text.Length>100000,"original process output was truncated");
         File.Delete(path);
         var errorLine=result.Text.Split('\n').First(x=>x.StartsWith("STDERR_FILE: "));
         File.Delete(errorLine["STDERR_FILE: ".Length..].Trim());
@@ -579,7 +580,7 @@ static void LaboratoryToolHelpAndPythonEnvironment()
         }
         var help=Execute("tool_help","""{"executable":"uv","topic":"venv"}""");
         True(!help.IsError&&help.Text.Contains("--python")&&help.ExitCode==0,"uv help missing expected options");
-        True(help.Text.Length<5000&&help.Text.Contains("FULL_OUTPUT_FILE:")&&help.StandardOutputReference is not null&&File.Exists(help.StandardOutputReference),"tool_help context was not shortened or full output was not preserved");
+        True(help.Text.Contains("STDOUT_FILE:")&&help.StandardOutputReference is not null&&File.Exists(help.StandardOutputReference),"tool_help original output was not preserved");
         True(help.StandardOutput!.Length>3000&&new FileInfo(help.StandardOutputReference!).Length>=help.StandardOutput.Length,"tool_help did not exercise a large help response");
         var projectPath=Path.GetFileName(project);
         var madeDirectory=workspace.Execute("create_directory",System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new{path=projectPath})).RootElement);
@@ -628,6 +629,8 @@ static void LaboratoryPythonVersionMismatch()
         True(!check.IsError&&check.Text.Contains(python)&&!Directory.Exists(Path.Combine(project,"snake_game")),"check used incorrect interpreter: "+check.Text);
         var install=Execute(new{action="install",project_path="snake_game",packages=new[]{"colorama"}});
         True(!install.IsError&&install.ExitCode==0,"install failed: "+install.Text);
+        var packages=Execute(new{action="check",project_path="snake_game",packages=new[]{"colorama","brainbox-missing-package"}});
+        True(!packages.IsError&&packages.Text.Contains("PACKAGE=colorama==")&&packages.Text.Contains("brainbox-missing-package (not installed)"),"package versions not reported: "+packages.Text);
         var run=Execute(new{action="run",project_path="snake_game",arguments=new[]{"-c","import colorama,sys; print(sys.executable)"}});
         True(!run.IsError&&run.ExitCode==0&&run.Text.Contains(python),"run used incorrect interpreter: "+run.Text);
     });
@@ -742,4 +745,38 @@ static void WithLaboratory(Action<string,string> test)
 {
     var basePath=Path.Combine(Path.GetTempPath(),"BrainBox-HistoryTests-"+Guid.NewGuid().ToString("N"));var root=Path.Combine(basePath,"Projects","Default");var history=Path.Combine(basePath,"History");
     try{test(root,history);}finally{try{Directory.Delete(basePath,true);}catch{}}
+}
+
+
+static void ToolDeliveryAndProjectPagination()
+{
+    var id=Guid.NewGuid();var original=string.Concat(Enumerable.Repeat("Пример кода 😀\n",2000));
+    var delivery=ToolResultDelivery.Prepare(original,id,6000);
+    True(delivery.Partial&&delivery.Text.Contains(id.ToString())&&delivery.Text.Contains("Неполный"),"missing partial metadata");
+    var full=ToolResultDelivery.Page(original,id,0,5000);
+    True(full.Contains("next_offset_chars=")&&full.Contains("Пример"),"page metadata or Unicode lost");
+    True(!ToolResultDelivery.Prepare("маленький результат",id,6000).Partial,"small result truncated");
+    True(ToolResultDelivery.Page(original,id,-1,50).StartsWith("ERROR:"),"invalid offset accepted");
+    WithLaboratory((root,history)=>
+    {
+        foreach(var name in new[]{".venv",".venv312","custom-env","site-packages","node_modules",".git"})
+        {
+            var dir=Path.Combine(root,name);Directory.CreateDirectory(dir);
+            if(name=="custom-env")File.WriteAllText(Path.Combine(dir,"pyvenv.cfg"),"home = python");
+            File.WriteAllText(Path.Combine(dir,"hidden.py"),"needle");
+        }
+        for(int i=0;i<30;i++)File.WriteAllText(Path.Combine(root,$"file{i:D2}.py"),"needle");
+        var ws=new LaboratoryWorkspace(root,history);
+        System.Text.Json.JsonElement Args(string s)=>System.Text.Json.JsonDocument.Parse(s).RootElement.Clone();
+        var page=ws.Execute("list_files",Args("""{"limit":5,"depth":3}"""));
+        using var first=System.Text.Json.JsonDocument.Parse(page.Text);
+        True(first.RootElement.GetProperty("has_more").GetBoolean(),"pagination missing");
+        var found=ws.Execute("find_files",Args("""{"pattern":"*.py","limit":50}"""));
+        True(found.Text.Contains("file00.py")&&!found.Text.Contains("hidden.py"),"dependency traversal leaked");
+        var explicitEnv=ws.Execute("list_files",Args("""{"path":"custom-env"}"""));
+        True(explicitEnv.Text.Contains("hidden.py"),"explicit environment inspection blocked");
+        var search=ws.Execute("search_text",Args("""{"query":"needle","limit":3}"""));
+        using var matches=System.Text.Json.JsonDocument.Parse(search.Text);
+        True(matches.RootElement.GetProperty("has_more").GetBoolean(),"search pagination missing");
+    });
 }

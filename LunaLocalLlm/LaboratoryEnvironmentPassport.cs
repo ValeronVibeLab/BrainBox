@@ -21,8 +21,20 @@ public sealed record LaboratoryEnvironmentPassport(string Text,string Diagnostic
         var extra=checks.FirstOrDefault(x=>x.StartsWith("uv: ",StringComparison.Ordinal));
         var pythonVersions=extra is not null&&!extra.Contains("unavailable",StringComparison.OrdinalIgnoreCase)
             ?await ProbeAsync("uv",["python","list","--only-installed"],token,1800):null;
-        var text="Паспорт окружения (проверено при начале задания; после установки повтори проверку нужной программы):\n"+string.Join("\n",checks);
-        if(pythonVersions!=null)text+="\nУстановленные Python через uv: "+pythonVersions;
+        static string Compact(string check)
+        {
+            int path=check.IndexOf(" (path=",StringComparison.Ordinal);
+            if(path>=0)check=check[..path];
+            if(check.Contains("unavailable",StringComparison.OrdinalIgnoreCase))return check.Split(':')[0]+": недоступен";
+            return check.Length<=90?check:check[..90]+"…";
+        }
+        var text="Паспорт окружения при начале задачи: "+string.Join("; ",checks.Select(Compact))+".";
+        if(pythonVersions!=null)
+        {
+            var versions=System.Text.RegularExpressions.Regex.Matches(pythonVersions,@"(?:cpython|pypy)-[0-9]+(?:\.[0-9]+)+")
+                .Select(m=>m.Value).Distinct(StringComparer.Ordinal).ToArray();
+            if(versions.Length>0)text+=" Python через uv: "+string.Join(", ",versions)+".";
+        }
         return new(text,string.Join("; ",checks.Select(x=>x.Length>100?x[..100]:x)));
     }
 

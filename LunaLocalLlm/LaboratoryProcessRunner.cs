@@ -169,7 +169,7 @@ public sealed class LaboratoryProcessRunner
         }
         public void AppendLine(string? value){if(value==null)return;lock(gate){if(closed)return;var addition=value+Environment.NewLine;writer.Write(addition);if(beginning.Length<32_000)beginning.Append(addition.AsSpan(0,Math.Min(32_000-beginning.Length,addition.Length)));tail.Append(addition);if(tail.Length>32_000)tail.Remove(0,tail.Length-32_000);}}
         public void Close(){lock(gate){if(closed)return;closed=true;writer.Dispose();}}
-        public override string ToString(){lock(gate){var length=new FileInfo(FullOutputPath).Length;if(length<=64_000)return File.ReadAllText(FullOutputPath);return beginning.ToString()+"\n[... middle omitted; full output in file ...]\n"+tail.ToString();}}
+        public override string ToString(){lock(gate){return File.ReadAllText(FullOutputPath);}}
         public string TakeNew(){lock(gate){if(!closed)writer.Flush();using var stream=new FileStream(FullOutputPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);stream.Position=consumedBytes;var bytes=new byte[Math.Min(8_000,(int)Math.Min(int.MaxValue,stream.Length-consumedBytes))];var count=stream.Read(bytes,0,bytes.Length);while(count>0){try{var value=new UTF8Encoding(false,true).GetString(bytes,0,count);consumedBytes+=count;return value;}catch(DecoderFallbackException){count--;}}return string.Empty;}}
     }
 }

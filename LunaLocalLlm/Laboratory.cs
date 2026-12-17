@@ -76,7 +76,7 @@ public sealed class LaboratoryOperation
 public sealed class LaboratoryWorkspace
 {
     static readonly HashSet<string> AllowedExtensions=new(StringComparer.OrdinalIgnoreCase){".py",".txt",".md",".json",".cs",".xaml",".xml",".yml",".yaml",".js",".ts",".html",".css"};
-    static readonly HashSet<string> OverviewServiceDirectories=new(StringComparer.OrdinalIgnoreCase){".git",".hg",".svn",".venv","venv","env","node_modules","bin","obj","__pycache__",".pytest_cache",".mypy_cache",".ruff_cache",".tox",".next",".nuxt","build","dist","coverage","target"};
+    static readonly HashSet<string> OverviewServiceDirectories=new(StringComparer.OrdinalIgnoreCase){".git",".hg",".svn","site-packages",".venv","venv","env","node_modules","bin","obj","__pycache__",".pytest_cache",".mypy_cache",".ruff_cache",".tox",".next",".nuxt","build","dist","coverage","target"};
     public string RootPath { get; private set; }
     public string ProjectRootPath { get; private set; }
     public string WorkingDirectory { get; private set; }
@@ -188,10 +188,26 @@ public sealed class LaboratoryWorkspace
         catch(InvalidOperationException ex){var blocked=ex.Message.Contains("outside",StringComparison.OrdinalIgnoreCase)||ex.Message.Contains("restricted",StringComparison.OrdinalIgnoreCase)||ex.Message.Contains("symbolic",StringComparison.OrdinalIgnoreCase)||ex.Message.Contains("junction",StringComparison.OrdinalIgnoreCase)||ex.Message.Contains("extension",StringComparison.OrdinalIgnoreCase)||ex.Message.Contains("not allowed",StringComparison.OrdinalIgnoreCase);return new LaboratoryToolResult($"ERROR: {ex.Message}",TryTarget(arguments),IsError:true,Status:blocked?"Blocked":"InvalidArguments"){ExplicitOutcome=blocked?LaboratoryToolOutcome.Blocked:LaboratoryToolOutcome.InvalidArguments,ErrorKind=ex.GetType().Name,FailurePhase=name,ExceptionType=ex.GetType().FullName,ExceptionHResult=ex.HResult,DiagnosticDetail=ex.ToString()};}
         catch(Exception ex){return new LaboratoryToolResult($"ERROR: {ex.GetType().Name} (0x{ex.HResult:X8}): {ex.Message}",TryTarget(arguments),IsError:true,Status:"Failed"){ExplicitOutcome=LaboratoryToolOutcome.Failed,ErrorKind=ex.GetType().Name,FailurePhase=name,ExceptionType=ex.GetType().FullName,ExceptionHResult=ex.HResult,DiagnosticDetail=ex.ToString()};}
     }
-    LaboratoryToolResult ListFiles(JsonElement arguments)
+    static int NumberOption(JsonElement args,string key,int fallback,int min,int max)
+        =>args.TryGetProperty(key,out var v)&&v.TryGetInt32(out int n)?Math.Clamp(n,min,max):fallback;
+    static bool NameMatches(string name,string pattern)
+        =>pattern.Contains('*')||pattern.Contains('?')
+          ?System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern,name,true)
+          :name.Contains(pattern,StringComparison.OrdinalIgnoreCase);
+    ProjectExplorer Explorer(string root)=>new(root,DirectoryExclusion);
+    LaboratoryToolResult ListFiles(JsonElement args)
     {
-        var path=OptionalString(arguments,"path");if(string.IsNullOrWhiteSpace(path))path=".";
-        return new LaboratoryToolResult(JsonSerializer.Serialize(ListTree(path)),path);
+        string path=OptionalString(args,"path")??".";if(string.IsNullOrWhiteSpace(path))path=".";
+        var root=LaboratoryPathResolver.ResolveDirectory(path,RootPath,ExecutionContext(),true);
+        int depth=NumberOption(args,"depth",DirectoryExclusion(root) is null?2:1,1,8);
+        int offset=NumberOption(args,"offset",0,0,100000),limit=NumberOption(args,"limit",200,1,500);
+        string? pattern=OptionalString(args,"pattern"),extension=OptionalString(args,"extension");
+        var explorer=Explorer(root);
+        var entries=explorer.Entries(depth).Where(e=>
+            (string.IsNullOrEmpty(pattern)||NameMatches(Path.GetFileName(e.FullPath),pattern))&&
+            (string.IsNullOrEmpty(extension)||(!e.Directory&&Path.GetExtension(e.FullPath).Equals(extension.StartsWith('.')?extension:"."+extension,StringComparison.OrdinalIgnoreCase))))
+            .Select(e=>Path.GetRelativePath(root,e.FullPath)+(e.Directory?Path.DirectorySeparatorChar.ToString():""));
+        return new(JsonSerializer.Serialize(explorer.Page(entries,offset,limit),ToolResultDelivery.TextJson),path);
     }
     public async Task<LaboratoryToolResult> ExecuteAsync(string name,JsonElement arguments,LaboratoryProcessRunner runner,Func<LaboratoryExecutionRequest,CancellationToken,Task<bool>>? approval,CancellationToken token,bool fullAccess=false)
     {
@@ -219,7 +235,8 @@ public sealed class LaboratoryWorkspace
             var detail=$"ENVIRONMENT: {command.EnvironmentPath}\nREQUESTED_VERSION: {requested??"(any)"}\nACTUAL_VERSION: {actual}";
             return result with{Text=matches?$"Project virtual environment already exists; no files changed.\n{detail}":$"ERROR: existing environment uses a different Python version. No files changed. Choose a different environment_path or explicitly remove the old environment yourself.\n{detail}",Target=command.EnvironmentPath!,ResolvedPath=command.EnvironmentPath,WorkingDirectory=command.WorkingDirectory,IsError=!matches,Status=matches?"AlreadyExists":"VersionMismatch",ExplicitOutcome=matches?LaboratoryToolOutcome.AlreadyExists:LaboratoryToolOutcome.Failed,StateChanged=false,ErrorKind=matches?null:"python_version_mismatch",FailurePhase=matches?null:"version_check"};
         }
-        var output=name=="tool_help"?FormatToolHelpResult(command.Executable,result):result.Text;
+        var output=name=="tool_help"?FormatToolHelpResult(command.Executable,result):
+            $"PROJECT: {ProjectRootPath}\nENVIRONMENT: {command.EnvironmentPath}\nINTERPRETER: {Path.Combine(command.EnvironmentPath??"", "Scripts", "python.exe")}\n"+result.Text;
         var outcome=result.Outcome;bool? changed=result.StateChanged;
         if(!result.IsError&&result.ExitCode==0)
         {
@@ -276,7 +293,7 @@ public sealed class LaboratoryWorkspace
                 executable="uv";commandArgs=["pip","install","--python",python,..packages];break;
             case "check":
                 if(!File.Exists(python))return ("",[],cwd,timeout,environment,new LaboratoryToolResult("ERROR: project environment not found",environment,IsError:true,Status:"NotFound"));
-                executable=python;commandArgs=["-c","import os,sys; print('EXECUTABLE='+sys.executable); print('VERSION='+sys.version); print('CWD='+os.getcwd())"];break;
+                executable=python;commandArgs=["-c","import os,sys,importlib.metadata as m\nprint('EXECUTABLE='+sys.executable)\nprint('VERSION='+sys.version)\nprint('CWD='+os.getcwd())\nfor name in sys.argv[1:]:\n try: print('PACKAGE='+name+'=='+m.version(name))\n except m.PackageNotFoundError: print('PACKAGE='+name+' (not installed)')",..ReadStringArray(args,"packages")];break;
             case "run":
                 if(!File.Exists(python))return ("",[],cwd,timeout,environment,new LaboratoryToolResult("ERROR: project environment not found",environment,IsError:true,Status:"NotFound"));
                 executable=python;commandArgs=ReadStringArray(args,"arguments");if(commandArgs.Length==0)return ("",[],cwd,timeout,environment,new LaboratoryToolResult("ERROR: arguments must contain a Python script or command",environment,IsError:true,Status:"InvalidArguments"));break;
@@ -292,16 +309,7 @@ public sealed class LaboratoryWorkspace
         return parts.Select((p,i)=>int.Parse(p)==values[i]).All(match=>match);
     }
     static string FormatToolHelpResult(string executable,LaboratoryToolResult result)
-    {
-        const int stdoutLimit=3000,stderrLimit=700;
-        static string Preview(string? text,int limit)=>string.IsNullOrEmpty(text)?"(empty)":text.Length<=limit?text:text[..limit]+"\n[preview truncated; full output is saved separately]";
-        var stdout=Preview(result.StandardOutput,stdoutLimit);var stderr=Preview(result.StandardError,stderrLimit);
-        var response=new StringBuilder().AppendLine($"HELP_FOR: {executable}").AppendLine($"STATUS: {result.Status??(result.IsError?"Failed":"Succeeded")}").AppendLine($"EXIT_CODE: {result.ExitCode?.ToString()??"not available"}").AppendLine($"WORKING_DIRECTORY: {result.WorkingDirectory??"not available"}").AppendLine("HELP_OUTPUT_PREVIEW:").AppendLine(stdout);
-        if(result.IsError)response.AppendLine("ERROR_DETAILS:").AppendLine(stderr);
-        if(!string.IsNullOrWhiteSpace(result.StandardOutputReference))response.AppendLine($"FULL_OUTPUT_FILE: {result.StandardOutputReference}");
-        if(!string.IsNullOrWhiteSpace(result.StandardErrorReference))response.AppendLine($"FULL_ERROR_FILE: {result.StandardErrorReference}");
-        return response.ToString().TrimEnd();
-    }
+        =>$"HELP_FOR: {executable}\n"+result.Text;
     LaboratoryToolResult NormalizeResult(string name,JsonElement args,LaboratoryToolResult result)
     {
         var resolved=ResolveTarget(args);
@@ -325,7 +333,7 @@ public sealed class LaboratoryWorkspace
         if(path is null)return null;try{return SafeProjectPath(path);}catch{return null;}
     }
     static string? OptionalString(JsonElement args,string name)=>args.TryGetProperty(name,out var value)&&value.ValueKind==JsonValueKind.String?value.GetString():null;
-    LaboratoryToolResult ReadFile(JsonElement args){var relative=Required(args,"path");var path=SafeFilePath(relative);if(!File.Exists(path))return new("ERROR: file not found",relative,IsError:true);if(new FileInfo(path).Length>100_000)return new("ERROR: file is too large for the laboratory reader",relative,IsError:true);var text=File.ReadAllText(path);return new(text,relative);}
+    LaboratoryToolResult ReadFile(JsonElement args){var relative=Required(args,"path");var path=SafeFilePath(relative);if(!File.Exists(path))return new("ERROR: file not found",relative,IsError:true);var text=File.ReadAllText(path);return new(text,relative);}
     static string[] ReadStringArray(JsonElement args,string name)=>args.TryGetProperty(name,out var value)&&value.ValueKind==JsonValueKind.Array?value.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()??string.Empty).ToArray():Array.Empty<string>();
     LaboratoryToolResult WriteFile(JsonElement args)
     {
@@ -364,22 +372,36 @@ public sealed class LaboratoryWorkspace
     }
     LaboratoryToolResult FindFiles(JsonElement args)
     {
-        var pattern=args.TryGetProperty("pattern",out var p)&&p.ValueKind==JsonValueKind.String?p.GetString()??"*":"*";
-        var relative=args.TryGetProperty("path",out var path)&&path.ValueKind==JsonValueKind.String?path.GetString()??".":".";
-        var root=LaboratoryPathResolver.ResolveDirectory(relative,RootPath,ExecutionContext(),true);var needle=pattern.Replace("*","",StringComparison.Ordinal);
-        var result=EnumerateFilesWithoutReparsePoints(root,10_000).Where(x=>Path.GetFileName(x).Contains(needle,StringComparison.OrdinalIgnoreCase)).Take(100).Select(x=>Path.GetRelativePath(RootPath,x)).ToArray();
-        return new(JsonSerializer.Serialize(result),relative);
+        string pattern=OptionalString(args,"pattern")??"*",relative=OptionalString(args,"path")??".";
+        var root=LaboratoryPathResolver.ResolveDirectory(relative,RootPath,ExecutionContext(),true);
+        var explorer=Explorer(root);
+        int depth=NumberOption(args,"depth",DirectoryExclusion(root) is null?8:1,1,8);
+        var files=explorer.Entries(depth).Where(e=>!e.Directory&&NameMatches(Path.GetFileName(e.FullPath),pattern))
+            .Select(e=>Path.GetRelativePath(RootPath,e.FullPath));
+        return new(JsonSerializer.Serialize(explorer.Page(files,NumberOption(args,"offset",0,0,100000),NumberOption(args,"limit",100,1,500)),ToolResultDelivery.TextJson),relative);
     }
     LaboratoryToolResult SearchText(JsonElement args)
     {
-        var query=Required(args,"query");var relative=args.TryGetProperty("path",out var p)&&p.ValueKind==JsonValueKind.String?p.GetString()??".":".";var root=LaboratoryPathResolver.ResolveDirectory(relative,RootPath,ExecutionContext(),true);var matches=new List<string>();
-        foreach(var file in EnumerateFilesWithoutReparsePoints(root,10_000).Take(1000))
+        string query=Required(args,"query"),relative=OptionalString(args,"path")??".";
+        var root=LaboratoryPathResolver.ResolveDirectory(relative,RootPath,ExecutionContext(),true);
+        var explorer=Explorer(root);
+        int depth=NumberOption(args,"depth",DirectoryExclusion(root) is null?8:1,1,8);
+        IEnumerable<string> Matches()
         {
-            if(!AllowedExtensions.Contains(Path.GetExtension(file)))continue;
-            try{foreach(var item in File.ReadLines(file).Select((line,index)=>(line,index+1)).Where(x=>x.line.Contains(query,StringComparison.OrdinalIgnoreCase)).Take(20))matches.Add($"{Path.GetRelativePath(RootPath,file)}:{item.Item2}: {item.line}");}catch{}
-            if(matches.Count>=100)break;
+            foreach(var entry in explorer.Entries(depth))
+            {
+                if(entry.Directory||!AllowedExtensions.Contains(Path.GetExtension(entry.FullPath)))continue;
+                using var reader=new StreamReader(entry.FullPath);
+                string? line;int number=0;
+                while((line=reader.ReadLine())!=null)
+                {
+                    number++;
+                    if(line.Contains(query,StringComparison.OrdinalIgnoreCase))
+                        yield return $"{Path.GetRelativePath(RootPath,entry.FullPath)}:{number}: {line}";
+                }
+            }
         }
-        return new(JsonSerializer.Serialize(matches),relative);
+        return new(JsonSerializer.Serialize(explorer.Page(Matches(),NumberOption(args,"offset",0,0,100000),NumberOption(args,"limit",50,1,500)),ToolResultDelivery.TextJson),relative);
     }
     LaboratoryToolResult GetFileInfo(JsonElement args)
     {
@@ -437,7 +459,7 @@ public sealed class LaboratoryWorkspace
         EnsureNoReparseTree(path);
         Directory.Delete(path,true);return new("OK: directory deleted",relative);
     }
-    static string? DirectoryExclusion(string path)
+    internal static string? DirectoryExclusion(string path)
     {
         string name=Path.GetFileName(path);
         if(File.Exists(Path.Combine(path,"pyvenv.cfg"))||name.Equals(".venv",StringComparison.OrdinalIgnoreCase)||name.Equals("venv",StringComparison.OrdinalIgnoreCase)||
@@ -548,12 +570,12 @@ public sealed class LaboratoryAgent
         var initialMessages=(contextMode!=AgentContextMode.Compacted&&sourceHistory!=null?sourceHistory:context).Where(message=>message.role!="system");
         foreach(var message in contextMode!=AgentContextMode.Compacted?initialMessages:initialMessages.TakeLast(8))messages.Add(new {message.role,message.content});
         var access=workspace.RestrictToWorkspace?"Ограничение рабочей папкой ВКЛЮЧЕНО: файловые операции и cwd должны оставаться внутри workspace; разрешены команды python, py, dotnet, node и uv, а также относительный путь к .exe внутри workspace. Абсолютные пути файлов и cwd допустимы только внутри workspace; абсолютный путь к executable и внешние программы, включая cmd.exe и powershell.exe, блокируются. Reparse points всегда запрещены.":"Ограничение рабочей папкой ВЫКЛЮЧЕНО: файловые операции, cwd и программы могут указывать на доступные Windows пути за пределами workspace. Reparse points по-прежнему запрещены.";
-        var safety=$"# Лаборатория BrainBox\nWorkspace root: {workspace.RootPath}. Project root и cwd по умолчанию совпадают с workspace root. Относительные пути файловых инструментов считаются от workspace root; project_path выбирает вложенный проект для python_environment, environment_path задаёт его окружение, working_directory — cwd команды. Проверяй зависимости и версии до установки; Python run запускает аргументы напрямую, без shell. Для реальных действий вызывай инструменты; не выдавай текст за созданный файл. Проверяй stdout, stderr, exit code и фактический результат. Фоновая команда может быть ожидаемым успешным результатом; STARTED означает только запуск, проверяй её назначение и состояние через process_status/process_output. {access} {(FullAccessEnabled?"Полный доступ включён: подтверждение запуска не требуется; ограничение рабочей папкой остаётся самостоятельным переключателем.":"Полный доступ выключен: запуск каждого процесса требует подтверждения; доступ к путям определяется ограничением рабочей папкой.")}";
+        var safety=$"# Лаборатория BrainBox\nWorkspace root: {workspace.RootPath}. Относительные пути файлов считаются от workspace root. Для изменения файлов используй инструменты и проверяй их фактические результаты, ошибки и exit code. {access} {(FullAccessEnabled?"Полный доступ включён: подтверждение запуска не требуется.":"Полный доступ выключен: запуск процессов требует подтверждения.")}";
         var passport=await LaboratoryEnvironmentPassport.CreateAsync(token);
         safety+="\n\n"+passport.Text;
         LaboratoryDiagnostics.Log($"agent environment passport: {passport.Diagnostic}");
         LaboratoryDiagnostics.Log($"agent access: restrict_to_workspace={workspace.RestrictToWorkspace}, full_access={FullAccessEnabled}, root={workspace.RootPath}, tools={string.Join(',',ToolNameList)}");
-        if(messages.FirstOrDefault() is { } first&&first.GetType().GetProperty("role")!=null&&context.FirstOrDefault()?.role=="system")messages[0]=new {role="system",content=safety.Trim()+"\n\n"+context[0].content};else messages.Insert(0,new {role="system",content=safety.Trim()});
+        if(messages.FirstOrDefault() is { } first&&first.GetType().GetProperty("role")!=null&&context.FirstOrDefault()?.role=="system")messages[0]=new {role="system",content=safety.Trim()+"\n\n"+systemMessage!.content};else messages.Insert(0,new {role="system",content=safety.Trim()});
         var final=new StringBuilder();var usedTools=false;var lengthRecoveryUsed=false;var modelName=CurrentModelName;var requestId=Guid.NewGuid();
         var inspect=ContextMode==AgentContextMode.ReflectiveAgent?modules.ContextInspector:ContextInspector.Enabled;var inspectionSession=Guid.NewGuid();var lineage=new ContextLineage();
         if(inspect&&contextMode==AgentContextMode.Compacted)
@@ -579,6 +601,7 @@ public sealed class LaboratoryAgent
         ProjectStateMemory? project=contextMode==AgentContextMode.ProjectStateMemory?new(Path.Combine(active!.DirectoryPath,"state")):null;
         StructuredStateMemory? structured=contextMode==AgentContextMode.StructuredStateMemory?new(Path.Combine(active!.DirectoryPath,"state"),Definitions()):null;
         List<object> structuredWorking=[];List<object> structuredMemory=[];
+        var resultArchive=new Dictionary<Guid,LaboratoryToolResult>();
         var reviewTracker=new ActiveReviewTracker(ActiveReviewOptions.Normalize());
         int reviewEvent=0;
         void ReviewTrace(string kind,object detail)
@@ -780,7 +803,7 @@ public sealed class LaboratoryAgent
             var contextComposition=new {system_json_chars=JsonSerializer.Serialize(turnContext.Where(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString()=="system")).Length,tool_schema_json_chars=JsonSerializer.Serialize(tools).Length,tool_result_json_chars=JsonSerializer.Serialize(turnContext.Where(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString()=="tool")).Length,other_messages_json_chars=JsonSerializer.Serialize(turnContext.Where(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString() is not ("system" or "tool"))).Length,precision="JSON characters, not tokens; server applies chat template and special tokens"};
             Trace("context_composition",step,turnId,"laboratory_agent","Measured",parameters:JsonSerializer.Serialize(contextComposition),result:"Component sizes are serialized character counts; exact per-component model tokens unavailable.");
             Trace("model_request",step,turnId,"llama-server","Sent",target:"chat completion",parameters:modelRequestParameters,result:"Request dispatched; prompts and credentials are not stored.",maxTokens:turnMaxTokens,contextMessageCount:turnContext.Length,toolDefinitionCount:tools.Count,metricAvailability:"prompt tokens unavailable until server response");
-            var snapshot=inspect?new ContextSnapshot(inspectionSession,requestId,turnId,step,lineage.Capture(turnContext),new{context_mode=contextMode.ToString(),active_modules=reflective?modules:null,cycle=reflective?reflection.Cycle:0,iterations=reflective?reflection.Iterations:0,source_history=sourceHistory??context,built_context=context,source_history_json_chars=JsonSerializer.Serialize(sourceHistory??context).Length,agent_history_json_chars=JsonSerializer.Serialize(turnContext).Length,system_json_chars=contextComposition.system_json_chars,tool_schema_json_chars=contextComposition.tool_schema_json_chars,tool_result_json_chars=contextComposition.tool_result_json_chars,other_messages_json_chars=contextComposition.other_messages_json_chars,precision="serialized characters, not tokens; source to built context uses existing history preference and model budget"}):null;
+            var snapshot=inspect?new ContextSnapshot(inspectionSession,requestId,turnId,step,lineage.Capture(turnContext),new{context_mode=contextMode.ToString(),active_modules=reflective?modules:null,cycle=reflective?reflection.Cycle:0,iterations=reflective?reflection.Iterations:0,source_history=sourceHistory??context,built_context=context,source_history_json_chars=JsonSerializer.Serialize(sourceHistory??context).Length,agent_history_json_chars=JsonSerializer.Serialize(turnContext).Length,system_json_chars=contextComposition.system_json_chars,system_instruction_chars=safety.Length,user_system_chars=systemMessage?.content.Length??0,environment_passport_chars=passport.Text.Length,tool_schema_json_chars=contextComposition.tool_schema_json_chars,tool_result_json_chars=contextComposition.tool_result_json_chars,other_messages_json_chars=contextComposition.other_messages_json_chars,precision="serialized characters, not tokens; source to built context uses existing history preference and model budget"}):null;
             try{response=await server.ToolChatAsync(turnContext,tools,false,token,turnMaxTokens,snapshot);}
             catch(ToolArgumentParseException error){LogToolArgumentParseFailure(modelName,step,clock.Elapsed,error);Trace("model_response",step,turnId,"llama-server","InvalidToolArguments",target:error.ToolName,result:error.Message,maxTokens:error.MaxTokens,promptTokens:error.PromptTokens,completionTokens:error.CompletionTokens,toolCallCount:error.ToolCallCount,finishReason:error.FinishReason,durationMilliseconds:(long)clock.Elapsed.TotalMilliseconds,metricAvailability:"usage fields from server; unavailable values are null",exceptionType:error.GetType().FullName,diagnosticDetail:error.ToString(),isError:true);throw;}
             catch(Exception error){LaboratoryDiagnostics.Log($"model turn {step} failed after {clock.Elapsed.TotalSeconds:0.0}s: {error.GetType().Name}: {error.Message}");Trace("model_response",step,turnId,"llama-server",token.IsCancellationRequested?"Cancelled":"Failed",target:"chat completion",result:$"{error.GetType().Name}: {error.Message}",maxTokens:turnMaxTokens,durationMilliseconds:(long)clock.Elapsed.TotalMilliseconds,metricAvailability:"token usage unavailable because no response was received",exceptionType:error.GetType().FullName,exceptionHResult:error.HResult,diagnosticDetail:error.ToString(),isError:true);throw;}
@@ -863,7 +886,7 @@ public sealed class LaboratoryAgent
             Trace("model_decision",step,turnId,"laboratory_agent","ToolCallsSelected",target:"tool execution",parameters:JsonSerializer.Serialize(response.ToolCalls.Select((call,index)=>new{index,call.Id,call.Name})),toolCallCount:response.ToolCalls.Count,finishReason:response.FinishReason);
             usedTools=true;
             var completedToolResults=new List<object>();var completedSummary=new List<string>();var memoryOutcomes=new List<string>();var progressWarnings=new List<string>();var interrupted=false;var groupFailed=false;
-            var callIndex=0;
+            var callIndex=0;int remainingResultCharacters=ToolResultDelivery.GroupCharacters;
             bool notebookInLastGroup=false;
             foreach(var call in response.ToolCalls)
             {
@@ -920,6 +943,25 @@ public sealed class LaboratoryAgent
                         result=new LaboratoryToolResult(text,target);
                         if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"project-history-{correlationId:N}.json"),new{arguments=call.Arguments,result=text});
                     }
+                    else if(call.Name=="read_lines"&&call.Arguments.TryGetProperty("result_id",out var resultId))
+                    {
+                        if(!Guid.TryParse(resultId.GetString(),out var id)||!resultArchive.TryGetValue(id,out var original))
+                            result=new LaboratoryToolResult("ERROR: неизвестный result_id в текущем задании.",target,IsError:true);
+                        else
+                        {
+                            string source=original.Text;
+                            string? stream=call.Arguments.TryGetProperty("stream",out var streamArg)?streamArg.GetString():null;
+                            if(stream is "stdout" or "stderr")
+                            {
+                                string? file=stream=="stdout"?original.StandardOutputReference:original.StandardErrorReference;
+                                source=file!=null&&File.Exists(file)?File.ReadAllText(file):(stream=="stdout"?original.StandardOutput:original.StandardError)??"";
+                            }
+                            int offset=call.Arguments.TryGetProperty("offset_chars",out var o)&&o.TryGetInt32(out var ov)?ov:0;
+                            int size=call.Arguments.TryGetProperty("max_chars",out var m)&&m.TryGetInt32(out var mv)?mv:5000;
+                            string page=ToolResultDelivery.Page(source,id,offset,Math.Min(size,5000));
+                            result=new LaboratoryToolResult(page,target,IsError:page.StartsWith("ERROR:",StringComparison.Ordinal));
+                        }
+                    }
                     else if(active!=null&&ActiveMemorySession.Handles(call.Name))
                     {
                         string beforeNotebook=active.Notebook();
@@ -946,9 +988,20 @@ public sealed class LaboratoryAgent
                     LaboratoryDiagnostics.Log($"reflective file result: tool={call.Name}, chars={result.Text.Length}, lines={result.Text.Count(c=>c=='\n')+1}, cycle={reflection.Cycle}, iterations={reflection.Iterations}");
                 taskGuard.RecordToolResult(call.Name,result.IsError,result.Text,result.Outcome);
                 if(active!=null)active.Record("tool-result",new{call.Id,call.Name,arguments=call.Arguments,result});
-                if(project!=null)project.RecordMessage(new{role="tool",tool_call_id=call.Id,content=call.Name=="history_search"&&call.Arguments.TryGetProperty("scope",out var historyScope)&&historyScope.GetString()=="messages"?"Страница истории прочитана. Полный ответ сохранён в history.jsonl.":result.Text});
-                if(reflective&&call.Name is not ("history_search" or "memory_read" or "memory_write"))reflection.RecordMessage(new{role="tool",tool_call_id=call.Id,content=result.Text});
-                if(structured!=null)structured.RecordMessage(new{role="tool",tool_call_id=call.Id,content=call.Name=="history_search"&&call.Arguments.TryGetProperty("scope",out var structuredScope)&&structuredScope.GetString()=="messages"?"Страница истории прочитана. Полный ответ сохранён в history.jsonl.":result.Text});
+                var denied=result.Outcome==LaboratoryToolOutcome.Denied;if(archive!=null)archive.Record("raw-tool-result",new{correlationId,call.Id,call.Name,result});
+                resultArchive[correlationId]=result;
+                var delivery=ToolResultDelivery.Prepare(result.Text,correlationId,remainingResultCharacters);
+                string? contextResult=denied?null:delivery.Partial
+                    ?$"[tool={call.Name}; outcome={result.Outcome}; exit_code={result.ExitCode?.ToString()??"n/a"}; target={result.Target}; "+
+                     $"path={result.ResolvedPath??"n/a"}; cwd={result.WorkingDirectory??"n/a"}; state_changed={result.StateChanged?.ToString()??"unknown"}"+
+                     (result.StandardOutputReference!=null?$"; read_lines stream=stdout/stderr with result_id={correlationId:D}":"")+"]\n"+delivery.Text
+                    :delivery.Text;
+                remainingResultCharacters=Math.Max(0,remainingResultCharacters-Math.Min(result.Text.Length,Math.Min(remainingResultCharacters,ToolResultDelivery.ResultCharacters)));
+                if(delivery.Partial) LaboratoryDiagnostics.Log($"tool result limited: name={call.Name}, original_chars={result.Text.Length}, sent_chars={delivery.Text.Length}, result_id={correlationId}");
+                if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"delivery-{correlationId:N}.json"),new{tool=call.Name,result_id=correlationId,original_chars=result.Text.Length,delivered_chars=contextResult?.Length,partial=delivery.Partial,reason=delivery.Partial?"result or group character budget":null,group_remaining=remainingResultCharacters});
+                if(project!=null)project.RecordMessage(new{role="tool",tool_call_id=call.Id,content=call.Name=="history_search"&&call.Arguments.TryGetProperty("scope",out var historyScope)&&historyScope.GetString()=="messages"?"Страница истории прочитана. Полный ответ сохранён в history.jsonl.":contextResult});
+                if(reflective&&call.Name is not ("history_search" or "memory_read" or "memory_write"))reflection.RecordMessage(new{role="tool",tool_call_id=call.Id,content=contextResult});
+                if(structured!=null)structured.RecordMessage(new{role="tool",tool_call_id=call.Id,content=call.Name=="history_search"&&call.Arguments.TryGetProperty("scope",out var structuredScope)&&structuredScope.GetString()=="messages"?"Страница истории прочитана. Полный ответ сохранён в history.jsonl.":contextResult});
                 if(active!=null)
                 {
                     if(contextMode==AgentContextMode.ActiveMemory&&ActiveMemorySession.Handles(call.Name))
@@ -965,10 +1018,7 @@ public sealed class LaboratoryAgent
                         else ReviewTrace("work-completed",new{call.Name});
                     }
                 }
-                var denied=result.Outcome==LaboratoryToolOutcome.Denied;if(archive!=null)archive.Record("raw-tool-result",new{correlationId,call.Id,call.Name,result});
-                var contextResult=denied?null:active!=null||adaptive!=null||result.Text.Length<=12_000?result.Text:result.Text[..6_000]+"\n[... середина вывода опущена; полная запись в журнале и файлах вывода ...]\n"+result.Text[^6_000..];
-                if(active==null&&adaptive==null&&result.Text.Length>12_000)LaboratoryDiagnostics.Log($"tool result truncated for model: name={call.Name}, original_chars={result.Text.Length}, sent_chars={contextResult!.Length}, correlation={correlationId}");
-                workspace.RecordOperation(new LaboratoryOperation{CorrelationId=correlationId,RequestId=requestId,Actor="BrainBox",ModelName=modelName,Tool=call.Name,Status=result.Status??(result.IsError?"Failed":"Succeeded"),Outcome=result.Outcome.ToString(),ErrorKind=result.ErrorKind??(result.IsError?result.Outcome.ToString().ToLowerInvariant():null),ExitCode=result.ExitCode,ResolvedPath=result.ResolvedPath,WorkingDirectory=result.WorkingDirectory,StandardOutputReference=result.StandardOutputReference,StandardErrorReference=result.StandardErrorReference,StateChanged=result.StateChanged,Target=result.Target,Parameters=call.Arguments.GetRawText(),Result=result.Text,Before=result.Before,After=result.After,IsError=result.IsError,DiagnosticStage="tool_execution_result",AgentStep=step,TurnId=turnId,ToolCallIndex=thisCallIndex,ToolCallId=call.Id,ToolCallCount=response.ToolCalls.Count,DurationMilliseconds=(long)toolClock.Elapsed.TotalMilliseconds,MetricAvailability=result.ExecutionDurationMilliseconds is null?"total tool elapsed measured; isolated process execution duration unavailable":"total tool elapsed and child process execution duration measured",PermissionStatus=result.PermissionDecision??observedPermissionStatus,ExecutionDurationMilliseconds=result.ExecutionDurationMilliseconds,FailurePhase=result.FailurePhase,ExceptionType=result.ExceptionType,ExceptionHResult=result.ExceptionHResult,DiagnosticDetail=result.DiagnosticDetail,ResultSentToModel=contextResult,ResultTruncatedBeforeModel=active==null&&adaptive==null&&result.Text.Length>12_000});
+                workspace.RecordOperation(new LaboratoryOperation{CorrelationId=correlationId,RequestId=requestId,Actor="BrainBox",ModelName=modelName,Tool=call.Name,Status=result.Status??(result.IsError?"Failed":"Succeeded"),Outcome=result.Outcome.ToString(),ErrorKind=result.ErrorKind??(result.IsError?result.Outcome.ToString().ToLowerInvariant():null),ExitCode=result.ExitCode,ResolvedPath=result.ResolvedPath,WorkingDirectory=result.WorkingDirectory,StandardOutputReference=result.StandardOutputReference,StandardErrorReference=result.StandardErrorReference,StateChanged=result.StateChanged,Target=result.Target,Parameters=call.Arguments.GetRawText(),Result=result.Text,Before=result.Before,After=result.After,IsError=result.IsError,DiagnosticStage="tool_execution_result",AgentStep=step,TurnId=turnId,ToolCallIndex=thisCallIndex,ToolCallId=call.Id,ToolCallCount=response.ToolCalls.Count,DurationMilliseconds=(long)toolClock.Elapsed.TotalMilliseconds,MetricAvailability=result.ExecutionDurationMilliseconds is null?"total tool elapsed measured; isolated process execution duration unavailable":"total tool elapsed and child process execution duration measured",PermissionStatus=result.PermissionDecision??observedPermissionStatus,ExecutionDurationMilliseconds=result.ExecutionDurationMilliseconds,FailurePhase=result.FailurePhase,ExceptionType=result.ExceptionType,ExceptionHResult=result.ExceptionHResult,DiagnosticDetail=result.DiagnosticDetail,ResultSentToModel=contextResult,ResultTruncatedBeforeModel=delivery.Partial});
                 if(result.Outcome==LaboratoryToolOutcome.Denied)
                 {
                     LaboratoryDiagnostics.Log($"agent request stopped after user denied execution: tool={call.Name}, request_id={requestId}");
@@ -1060,7 +1110,7 @@ public sealed class LaboratoryAgent
         =>LaboratoryDiagnostics.Log($"{phase} {step} invalid tool arguments: model={modelName}, max_tokens={error.MaxTokens}, elapsed={elapsed.TotalSeconds:0.0}s, finish={error.FinishReason??"null"}, prompt_tokens={error.PromptTokens?.ToString()??"null"}, completion_tokens={error.CompletionTokens?.ToString()??"null"}, tool_calls={error.ToolCallCount}, tool={error.ToolName}, arguments_length={error.ArgumentsLength}, parser={error.ParserErrorType}, line={error.LineNumber?.ToString()??"null"}, byte_position={error.BytePosition?.ToString()??"null"}, safe_fragment={error.SafeArgumentsFragment}");
     static string OperationStatus(string tool)=>tool switch{"list_files"=>AppText.Pick("Разработка: просмотр файлов","Dev: listing files"),"read_file"=>AppText.Pick("Разработка: чтение файла","Dev: reading file"),"write_file"=>AppText.Pick("Разработка: создание файла","Dev: creating file"),"replace_text" or "replace_file"=>AppText.Pick("Разработка: изменение файла","Dev: editing file"),"delete_file"=>AppText.Pick("Разработка: удаление файла","Dev: deleting file"),"move_file"=>AppText.Pick("Разработка: перемещение файла","Dev: moving file"),"create_directory"=>AppText.Pick("Разработка: создание папки","Dev: creating folder"),"run_process"=>AppText.Pick("Разработка: выполнение программы","Dev: running program"),_=>AppText.Pick("Разработка: работа с файлами","Dev: working with files")};
     internal static IReadOnlyList<object> Definitions()=>new object[]{
-        Tool("list_files","Показывает до 600 путей от workspace root или переданного каталога. Каталоги-ссылки не обходятся; операция ничего не изменяет.",new {type="object",properties=new {path=new {type="string",description="Каталог относительно workspace root; по умолчанию корень. Допускается абсолютный путь согласно текущему режиму доступа."}},additionalProperties=false}),
+        Tool("list_files","Обзор каталога. Служебные каталоги показываются без обхода. depth 1–8, offset и limit для страниц.",new {type="object",properties=new {path=new {type="string"},depth=new {type="integer"},offset=new {type="integer"},limit=new {type="integer"},pattern=new {type="string"},extension=new {type="string"}},additionalProperties=false}),
         Tool("read_file","Читает существующий текстовый файл. Относительный path считается от workspace root; абсолютный путь допустим внутри него при включённом ограничении рабочей папкой.",new {type="object",properties=new {path=new {type="string"}},required=new[]{"path"},additionalProperties=false}),
         Tool("write_file","Создаёт новый текстовый файл и отсутствующие родительские каталоги. Не перезаписывает существующий файл; для него используй replace_text или replace_file. При включённом ограничении путь должен оставаться внутри workspace.",new {type="object",properties=new {path=new {type="string"},content=new {type="string"}},required=new[]{"path","content"},additionalProperties=false}),
         Tool("replace_text","Изменяет существующий файл, заменяя ровно одно точное вхождение old_text на new_text. Если новое содержимое совпадает с исходным, возвращает успешный результат без изменения.",new {type="object",properties=new {path=new {type="string"},old_text=new {type="string"},new_text=new {type="string"}},required=new[]{"path","old_text","new_text"},additionalProperties=false}),
@@ -1068,11 +1118,11 @@ public sealed class LaboratoryAgent
         Tool("delete_file","Удаляет существующий файл по правилам текущего ограничения рабочей папкой.",new {type="object",properties=new {path=new {type="string"}},required=new[]{"path"},additionalProperties=false}),
         Tool("move_file","Перемещает или переименовывает файл. Не перезаписывает назначение; целевой каталог должен существовать.",new {type="object",properties=new {source_path=new {type="string"},destination_path=new {type="string"}},required=new[]{"source_path","destination_path"},additionalProperties=false}),
         Tool("create_directory","Создаёт каталог и отсутствующие родительские каталоги. Если каталог уже есть, возвращает AlreadyExists без изменения состояния.",new {type="object",properties=new {path=new {type="string"}},required=new[]{"path"},additionalProperties=false}),
-        Tool("find_files","Ищет файлы по имени от указанного каталога (по умолчанию workspace root), проверяя не более 10000 файловых записей и возвращая до 100 совпадений. Ссылочные каталоги не обходятся.",new {type="object",properties=new {pattern=new {type="string"},path=new {type="string"}},required=new[]{"pattern"},additionalProperties=false}),
-        Tool("search_text","Ищет текст в исходных файлах от указанного каталога (по умолчанию workspace root), просматривая до 1000 файлов и возвращая строки с номерами. Ссылочные каталоги не обходятся.",new {type="object",properties=new {query=new {type="string"},path=new {type="string"}},required=new[]{"query"},additionalProperties=false}),
+        Tool("find_files","Поиск имён по подстроке или glob. Служебные каталоги пропускаются. offset и limit задают страницу.",new {type="object",properties=new {pattern=new {type="string"},path=new {type="string"},depth=new {type="integer"},offset=new {type="integer"},limit=new {type="integer"}},required=new[]{"pattern"},additionalProperties=false}),
+        Tool("search_text","Поиск текста в исходниках. offset и limit задают страницу совпадений.",new {type="object",properties=new {query=new {type="string"},path=new {type="string"},depth=new {type="integer"},offset=new {type="integer"},limit=new {type="integer"}},required=new[]{"query"},additionalProperties=false}),
         Tool("file_info","Возвращает размер, расширение и дату изменения файла.",new {type="object",properties=new {path=new {type="string"}},required=new[]{"path"},additionalProperties=false}),
         Tool("compare_files","Сравнивает два текстовых файла и возвращает краткий diff.",new {type="object",properties=new {left_path=new {type="string"},right_path=new {type="string"}},required=new[]{"left_path","right_path"},additionalProperties=false}),
-        Tool("read_lines","Читает диапазон строк текстового файла.",new {type="object",properties=new {path=new {type="string"},start_line=new {type="integer"},count=new {type="integer"}},required=new[]{"path"},additionalProperties=false}),
+        Tool("read_lines","Читает строки файла или продолжение результата по result_id и offset_chars. stream=stdout/stderr читает полный вывод процесса.",new {type="object",properties=new {path=new {type="string"},start_line=new {type="integer"},count=new {type="integer"},result_id=new {type="string"},offset_chars=new {type="integer"},max_chars=new {type="integer"},stream=new {type="string",@enum=new[]{"stdout","stderr"}}},additionalProperties=false}),
         Tool("binary_info","Возвращает размер и первые байты бинарного файла, не загружая всё содержимое.",new {type="object",properties=new {path=new {type="string"}},required=new[]{"path"},additionalProperties=false}),
         Tool("copy_path","Копирует файл или каталог; целевой путь не должен существовать. Символические ссылки и junctions не копируются.",new {type="object",properties=new {source_path=new {type="string"},destination_path=new {type="string"}},required=new[]{"source_path","destination_path"},additionalProperties=false}),
         Tool("move_path","Перемещает файл или каталог.",new {type="object",properties=new {source_path=new {type="string"},destination_path=new {type="string"}},required=new[]{"source_path","destination_path"},additionalProperties=false}),
@@ -1084,6 +1134,6 @@ public sealed class LaboratoryAgent
         Tool("stop_process","Останавливает запущенный лабораторией процесс.",new {type="object",properties=new {pid=new {type="integer"}},required=new[]{"pid"},additionalProperties=false}),
         Tool("run_process","Запускает команду. working_directory задаёт cwd (относительный путь от workspace root или допустимый абсолютный путь; предыдущие команды и python_environment не меняют базу). Для CMD/PowerShell используй executable и отдельные элементы arguments. При включённом ограничении доступны доверенные интерпретаторы и .exe проекта; иначе доступны установленные программы и абсолютные пути. background=true возвращает PID; затем process_status, process_output, process_stdin, stop_process. Без полного доступа запуск подтверждается пользователем.",new {type="object",properties=new {executable=new {type="string"},arguments=new {type="array",items=new {type="string"}},working_directory=new {type="string"},timeout_seconds=new {type="integer"},background=new {type="boolean"},stdin=new {type="string"},environment=new {type="object",additionalProperties=new {type="string"}}},required=new[]{"executable"},additionalProperties=false}),
         Tool("tool_help","Запускает справку известной программы через тот же контролируемый процессный маршрут, что и run_process. Укажи executable и при необходимости topic. Рабочая директория по умолчанию — workspace root; команда может потребовать подтверждение и доступность в текущем режиме доступа.",new {type="object",properties=new {executable=new {type="string"},topic=new {type="string"}},required=new[]{"executable"},additionalProperties=false}),
-        Tool("python_environment","Управляет Python-окружением проекта через uv с теми же правилами запуска и подтверждения, что run_process. project_path выбирает каталог относительно неизменного workspace root (по умолчанию корень workspace); повторный вызов с тем же путём всегда указывает на тот же проект. environment_path необязателен и задаёт путь относительно project root; по умолчанию используется <project>/.venv. Старый параметр path сохранён как алиас environment_path. working_directory задаёт cwd относительно project root для python_environment run/check и не меняет базу последующих путей. discover перечисляет интерпретаторы; create создаёт venv; install ставит packages; check сообщает точные python, версию и cwd; run передаёт arguments напрямую python без shell.",new {type="object",properties=new {action=new {type="string",@enum=new[]{"discover","create","install","check","run"}},project_path=new {type="string"},environment_path=new {type="string"},path=new {type="string"},working_directory=new {type="string"},timeout_seconds=new {type="integer"},python_version=new {type="string"},packages=new {type="array",items=new {type="string"}},arguments=new {type="array",items=new {type="string"}}},required=new[]{"action"},additionalProperties=false})};
+        Tool("python_environment","Управляет Python через uv. project_path от workspace root, environment_path (или path) от проекта, по умолчанию .venv. working_directory задаёт cwd. run запускает интерпретатор напрямую, активация не нужна. check показывает версию и пути.",new {type="object",properties=new {action=new {type="string",@enum=new[]{"discover","create","install","check","run"}},project_path=new {type="string"},environment_path=new {type="string"},path=new {type="string"},working_directory=new {type="string"},timeout_seconds=new {type="integer"},python_version=new {type="string"},packages=new {type="array",items=new {type="string"}},arguments=new {type="array",items=new {type="string"}}},required=new[]{"action"},additionalProperties=false})};
     static object Tool(string name,string description,object parameters)=>new {type="function",function=new {name,description,parameters}};
 }

@@ -26,6 +26,11 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
         WindowPlacementSettings.AttachAuxiliary(dialog,"memory-modules");
         if(dialog.ShowDialog()==true){MemoryModules=dialog.Options;ContextModeBox.SelectedIndex=6;MemoryModulesChanged?.Invoke(MemoryModules);}
     }
+    void RefreshEnvironment_Click(object sender,RoutedEventArgs e)
+    {
+        LaboratoryEnvironmentPassport.Invalidate();
+        LaboratoryDiagnostics.Log("Environment passport cache invalidated by user.");
+    }
     public event Action<int>? ReflectiveIntervalChanged;
     void ReflectiveSettings_Click(object sender,RoutedEventArgs e)
     {

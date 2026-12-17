@@ -15,7 +15,26 @@ public sealed record LaboratoryEnvironmentPassport(string Text,string Diagnostic
         ("powershell",["-NoProfile","-Command","$PSVersionTable.PSVersion.ToString()"])
     ];
 
+    static readonly SemaphoreSlim Gate=new(1,1);
+    static LaboratoryEnvironmentPassport? cached;
+    static DateTimeOffset expires;
+    static string? cachePath;
+    public static void Invalidate()
+    {
+        Gate.Wait();try{cached=null;}finally{Gate.Release();}
+    }
     public static async Task<LaboratoryEnvironmentPassport> CreateAsync(CancellationToken token)
+    {
+        await Gate.WaitAsync(token);
+        try
+        {
+            var path=Environment.GetEnvironmentVariable("PATH")+"|"+Environment.GetEnvironmentVariable("PATH",EnvironmentVariableTarget.User)+"|"+Environment.GetEnvironmentVariable("PATH",EnvironmentVariableTarget.Machine);
+            if(cached!=null&&DateTimeOffset.UtcNow<expires&&path==cachePath)return cached;
+            cached=await ProbeAllAsync(token);cachePath=path;expires=DateTimeOffset.UtcNow.AddMinutes(10);return cached;
+        }
+        finally{Gate.Release();}
+    }
+    static async Task<LaboratoryEnvironmentPassport> ProbeAllAsync(CancellationToken token)
     {
         var checks=await Task.WhenAll(Probes.Select(probe=>ProbeAsync(probe.Name,probe.Arguments,token)));
         var extra=checks.FirstOrDefault(x=>x.StartsWith("uv: ",StringComparison.Ordinal));

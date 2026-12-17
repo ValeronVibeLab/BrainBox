@@ -48,10 +48,14 @@ public static class ContextInspector
         }
         return Assignments.Replace(Credentials.Replace(s,"[REDACTED]"),"$1[REDACTED]");
     }
+    internal static long TotalSaveMilliseconds;
+    internal static long SaveCount;
     internal static void Save(string path,object value)
     {
+        var saveClock=System.Diagnostics.Stopwatch.StartNew();
         try { var (node,masked)=Sanitize(value); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path,JsonSerializer.Serialize(new{secrets_masked=masked,data=node},Options),new UTF8Encoding(false)); }
         catch(Exception e){LaboratoryDiagnostics.Log("Context Inspector save failed: "+e.GetType().Name);}
+        finally{Interlocked.Add(ref TotalSaveMilliseconds,saveClock.ElapsedMilliseconds);Interlocked.Increment(ref SaveCount);}
     }
     internal static async Task<HttpResponseMessage> SendAsync(HttpClient client,HttpRequestMessage request,object body,ContextSnapshot? snapshot,CancellationToken token)
     {

@@ -263,6 +263,7 @@ public sealed class LlamaServer
     public int GetLaboratoryMaxTokens(IReadOnlyList<object> messages,IReadOnlyList<object> tools)
         =>LaboratoryGenerationBudget.Calculate(contextSize,JsonSerializer.Serialize(messages).Length+JsonSerializer.Serialize(tools).Length);
 
+    public static int PreparationTimeoutSeconds {get;set;}=30;
     internal async Task<int> GetFullHistoryBudgetAsync(IReadOnlyList<object> messages,IReadOnlyList<object> tools,CancellationToken token)
     {
         if(http==null)throw new InvalidOperationException("Engine is not loaded.");
@@ -270,17 +271,22 @@ public sealed class LlamaServer
         // Fail closed if the server cannot provide a count.
         try
         {
-            using var template=await http.PostAsJsonAsync("/apply-template",new{messages,tools,tool_choice="auto",add_generation_prompt=true,chat_template_kwargs=new{enable_thinking=false}},token);
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(PreparationTimeoutSeconds,1,600)));
+            var watch=Stopwatch.StartNew();
+            using var template=await http.PostAsJsonAsync("/apply-template",new{messages,tools,tool_choice="auto",add_generation_prompt=true,chat_template_kwargs=new{enable_thinking=false}},timeout.Token);
             template.EnsureSuccessStatusCode();
-            using var rendered=JsonDocument.Parse(await template.Content.ReadAsStreamAsync(token));
+            var templateMs=watch.ElapsedMilliseconds;watch.Restart();
+            using var rendered=JsonDocument.Parse(await template.Content.ReadAsStreamAsync(timeout.Token));
             var prompt=rendered.RootElement.GetProperty("prompt").GetString()??throw new InvalidOperationException("Missing rendered prompt.");
-            using var response=await http.PostAsJsonAsync("/tokenize",new{content=prompt,add_special=true},token);
+            using var response=await http.PostAsJsonAsync("/tokenize",new{content=prompt,add_special=true},timeout.Token);
             response.EnsureSuccessStatusCode();
-            using var tokens=JsonDocument.Parse(await response.Content.ReadAsStreamAsync(token));
+            using var tokens=JsonDocument.Parse(await response.Content.ReadAsStreamAsync(timeout.Token));
+            LaboratoryDiagnostics.Log($"context preparation: apply_template_ms={templateMs}, tokenize_ms={watch.ElapsedMilliseconds}");
             var count=tokens.RootElement.GetProperty("tokens").GetArrayLength();
             return (int)Math.Clamp((long)contextSize-count-1024,0,LaboratoryGenerationBudget.PreferredMaxTokens);
         }
-        catch(OperationCanceledException){throw;}
+        catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
         catch(Exception error)
         {
             throw new LaboratoryGenerationLimitException(AppText.Pick("Выполнение приостановлено: сервер не подтвердил размер полного контекста. ","Execution paused: the server could not verify full context size. ")+error.GetType().Name);

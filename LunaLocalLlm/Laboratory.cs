@@ -747,7 +747,7 @@ public sealed class LaboratoryAgent
                     var attemptMessages=new List<object>(analysisMessages);
                     for(int attempt=0;;attempt++)
                     {
-                        int available=await server.GetFullHistoryBudgetAsync(attemptMessages,Array.Empty<object>(),token);
+                        int available=attempt==0?budget:await server.GetFullHistoryBudgetAsync(attemptMessages,Array.Empty<object>(),token);
                         if(available<256)throw new LaboratoryGenerationLimitException("Недостаточно контекста для исправления плана.");
                         var attemptSnapshot=attempt==0?snapshotAnalysis:inspect?new ContextSnapshot(inspectionSession,requestId,Guid.NewGuid(),step,new{messages=attemptMessages},new{phase="analysis-retry",attempt}):null;
                         var attemptClock=Stopwatch.StartNew();

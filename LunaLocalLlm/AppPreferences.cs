@@ -7,8 +7,8 @@ public sealed class AppPreferences
 {
     public string ModelSource { get; set; } = ModelSourceKind.LocalGguf;
     public string OpenAiModelId { get; set; } = "";
-    public string? StartupContextMode {get;set;}
-    public bool StartupContextInspector {get;set;}
+    public string? StartupContextMode {get;set;}="ReflectiveAgent";
+    public bool StartupContextInspector {get;set;}=true;
     public string? LastModelPath { get; set; }
     public bool HistoryEnabled { get; set; } = true;
     public bool VoiceEnabled { get; set; } = true;

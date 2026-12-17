@@ -22,7 +22,7 @@ public sealed class MemoryModuleOptions
     public bool VerifyEvidence {get;set;}
     public bool AutomaticCompletion {get;set;}
     public bool RepetitionControl {get;set;}
-    public bool ContextInspector {get;set;}=false;
+    public bool ContextInspector {get;set;}=true;
     public Dictionary<string,bool> Sections {get;set;}=new(StringComparer.OrdinalIgnoreCase)
     {
         ["Knowledge"]=false,["Project"]=true,["Filesystem"]=false,["Environment"]=false,

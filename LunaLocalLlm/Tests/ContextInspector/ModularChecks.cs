@@ -7,8 +7,10 @@ internal static class ModularChecks
 {
     public static async Task Run(string root)
     {
+        var preferences=new AppPreferences();
+        if(preferences.StartupContextMode!="ReflectiveAgent"||!preferences.StartupContextInspector)throw new Exception("New profile must use modular mode with inspection");
         var defaults=new MemoryModuleOptions();
-        if(defaults.Context!=ContextStrategy.FullHistory||defaults.PeriodicAnalysis||defaults.AnalysisBeforeCompletion||defaults.TaskProgress||defaults.CompletionCriteria||defaults.VerifyEvidence||defaults.AutomaticCompletion||!defaults.InitialAnalysis||!defaults.HistoryArchive||!defaults.HistorySearch||!defaults.WorkingMemory||!defaults.StructuredMemory||defaults.ContextInspector||!defaults.Sections["Project"]||!defaults.Sections["Tools"]||defaults.Sections.Count(x=>x.Value)!=2||defaults.Validate().Count>0)
+        if(defaults.Context!=ContextStrategy.FullHistory||defaults.PeriodicAnalysis||defaults.AnalysisBeforeCompletion||defaults.TaskProgress||defaults.CompletionCriteria||defaults.VerifyEvidence||defaults.AutomaticCompletion||!defaults.InitialAnalysis||!defaults.HistoryArchive||!defaults.HistorySearch||!defaults.WorkingMemory||!defaults.StructuredMemory||!defaults.ContextInspector||!defaults.Sections["Project"]||!defaults.Sections["Tools"]||defaults.Sections.Count(x=>x.Value)!=2||defaults.Validate().Count>0)
             throw new Exception("Modular factory defaults differ from the selected experiment profile");
         var options=new MemoryModuleOptions();
         options.Sections["Project"]=true;options.Sections["Environment"]=true;options.StateTracking=true;

@@ -149,7 +149,7 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     }
     public void ApplyStartupContext(string? mode,bool inspector)
     {
-        ContextModeBox.SelectedIndex=mode switch{"EvidenceBasedMemory"=>7,"ReflectiveAgent"=>6,"StructuredStateMemory"=>5,"ProjectStateMemory"=>4,"ActiveMemory"=>3,"AdaptiveMemory"=>2,"FullHistory"=>1,_=>0};
+        ContextModeBox.SelectedIndex=(mode??"ReflectiveAgent") switch{"EvidenceBasedMemory"=>7,"ReflectiveAgent"=>6,"StructuredStateMemory"=>5,"ProjectStateMemory"=>4,"ActiveMemory"=>3,"AdaptiveMemory"=>2,"FullHistory"=>1,_=>0};
         ContextInspector.Enabled=inspector;
         if(agent!=null)agent.ContextMode=(AgentContextMode)ContextModeBox.SelectedIndex switch
         {AgentContextMode.EvidenceBasedMemory=>AgentContextMode.EvidenceBasedMemory,AgentContextMode.ReflectiveAgent=>AgentContextMode.ReflectiveAgent,AgentContextMode.StructuredStateMemory=>AgentContextMode.StructuredStateMemory,AgentContextMode.ProjectStateMemory=>AgentContextMode.ProjectStateMemory,AgentContextMode.ActiveMemory=>AgentContextMode.ActiveMemory,AgentContextMode.AdaptiveMemory=>AgentContextMode.AdaptiveMemory,AgentContextMode.FullHistory=>AgentContextMode.FullHistory,_=>AgentContextMode.Compacted};

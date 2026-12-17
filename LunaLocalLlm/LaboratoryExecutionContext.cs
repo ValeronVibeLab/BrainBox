@@ -105,6 +105,7 @@ public static class LaboratoryPathResolver
 public sealed record LaboratoryToolResult(string Text,string Target,string? Before=null,string? After=null,bool IsError=false,string? Status=null)
 {
     public LaboratoryToolOutcome? ExplicitOutcome { get; init; }
+    public TestRunSummary? TestSummary { get; init; }
     public int? ExitCode { get; init; }
     public string? ResolvedPath { get; init; }
     public string? WorkingDirectory { get; init; }

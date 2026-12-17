@@ -1045,7 +1045,7 @@ public sealed class LaboratoryAgent
                 catch(Exception error){var invalid=error.Message.Contains("required",StringComparison.OrdinalIgnoreCase)||error.Message.Contains("must be",StringComparison.OrdinalIgnoreCase);result=new LaboratoryToolResult($"ERROR: {error.GetType().Name} (0x{error.HResult:X8}): {error.Message}",target,IsError:true,Status:invalid?"InvalidArguments":"Failed"){ExplicitOutcome=invalid?LaboratoryToolOutcome.InvalidArguments:LaboratoryToolOutcome.Failed,ErrorKind=error.GetType().Name,FailurePhase="tool_dispatch",ExceptionType=error.GetType().FullName,ExceptionHResult=error.HResult,DiagnosticDetail=error.ToString()};}
                 LaboratoryDiagnostics.Log($"tool completed: name={call.Name}, target={result.Target}, outcome={result.Outcome}, error_kind={result.ErrorKind??"n/a"}, state_changed={result.StateChanged?.ToString()??"unknown"}, exit_code={result.ExitCode?.ToString()??"n/a"}, resolved_path={result.ResolvedPath??"n/a"}, cwd={result.WorkingDirectory??"n/a"}, stdout_ref={result.StandardOutputReference??"n/a"}, stderr_ref={result.StandardErrorReference??"n/a"}, error={result.IsError}, result_chars={result.Text.Length}");
                 if(reflective&&call.Name is not ("history_search" or "memory_read" or "memory_write")&&result.IsError)groupFailed=true;
-                var repetitionWarning=actionMonitor.Observe(call.Name,call.Arguments.GetRawText(),result.Text,result.IsError);
+                var repetitionWarning=actionMonitor.Observe(call.Name,call.Arguments.GetRawText(),result.Text,result.IsError||result.TestSummary?.Status==TestRunStatus.Failed);
                 if(repetitionWarning!=null){LaboratoryDiagnostics.Log($"agent progress warning: {repetitionWarning}");progressWarnings.Add(repetitionWarning);}
                 if(reflective&&call.Name is "list_files" or "find_files" or "search_text")
                     LaboratoryDiagnostics.Log($"reflective file result: tool={call.Name}, chars={result.Text.Length}, lines={result.Text.Count(c=>c=='\n')+1}, cycle={reflection.Cycle}, iterations={reflection.Iterations}");
@@ -1060,6 +1060,8 @@ public sealed class LaboratoryAgent
                      (result.StandardOutputReference!=null?$"; read_lines stream=stdout/stderr with result_id={correlationId:D}":"")+"]\n"+delivery.Text
                     :delivery.Text;
                 var evidence=LaboratoryActionMonitor.FailureEvidence(result.StandardError??"",result.IsError,result.ExitCode);
+                if(result.TestSummary is { } tests&&contextResult!=null)
+                    contextResult=$"[Tests: {tests.Status}; total={tests.Total?.ToString()??"unknown"}; passed={tests.Passed?.ToString()??"unknown"}; failed={tests.Failed?.ToString()??"unknown"}"+(result.ExitCode==0&&tests.Status==TestRunStatus.Failed?"; WARNING: exit code 0 contradicts failed tests":"")+"]\n"+contextResult;
                 if(evidence is not null)contextResult="[Process diagnostic: "+evidence+"]\n"+contextResult;
                 if(active!=null&&repetitionWarning!=null&&contextResult!=null)contextResult="[Progress warning: "+repetitionWarning+"]\n"+contextResult;
                 remainingResultCharacters=Math.Max(0,remainingResultCharacters-Math.Min(result.Text.Length,Math.Min(remainingResultCharacters,ToolResultDelivery.ResultCharacters)));

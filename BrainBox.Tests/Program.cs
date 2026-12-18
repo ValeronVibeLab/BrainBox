@@ -3,6 +3,7 @@ using LunaLocalLlm;
 
 var tests = new (string Name, Action Body)[]
 {
+    ("Visible process schema and approval", VisibleProcessApproval),
     ("Process test report parsing", EfficiencyTestReports),
     ("Current task observation and test evidence", TaskObservation),
     ("Explicit process encodings and raw bytes", EfficiencyEncodings),
@@ -100,6 +101,17 @@ Console.WriteLine($"{tests.Length-failed}/{tests.Length} tests passed");
 return failed==0?0:1;
 
 static string Display(string value)=>ResponseTextNormalizer.ForDisplay(value,new());
+static void VisibleProcessApproval()
+{
+    var schemas=LaboratoryToolArgumentValidator.CreateSchemas(LaboratoryAgent.Definitions());
+    using var args=System.Text.Json.JsonDocument.Parse("""{"executable":"python","visible":true}""");
+    True(LaboratoryToolArgumentValidator.Validate("run_process",args.RootElement,schemas)==null,"visible schema rejected");
+    var runner=new LaboratoryProcessRunner(Environment.CurrentDirectory);
+    bool requestedVisible=false;
+    var result=runner.RunAsync(args.RootElement,(request,_)=>{requestedVisible=request.Visible;return Task.FromResult(false);},
+        CancellationToken.None,false,true,null,null).GetAwaiter().GetResult();
+    True(requestedVisible&&result.Status=="Denied","visible launch approval was not preserved");
+}
 static void Equal(string expected,string actual){if(!string.Equals(expected,actual,StringComparison.Ordinal))throw new InvalidOperationException($"expected <{expected}> actual <{actual}>");}
 static void True(bool value,string message){if(!value)throw new InvalidOperationException(message);}
 

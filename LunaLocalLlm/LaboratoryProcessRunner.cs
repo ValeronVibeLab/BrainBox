@@ -7,7 +7,7 @@ using System.Collections.Concurrent;
 
 namespace LunaLocalLlm;
 
-public sealed record LaboratoryExecutionRequest(string Executable,IReadOnlyList<string> Arguments,string WorkingDirectory,int TimeoutSeconds,string? ResolvedExecutable=null)
+public sealed record LaboratoryExecutionRequest(string Executable,IReadOnlyList<string> Arguments,string WorkingDirectory,int TimeoutSeconds,string? ResolvedExecutable=null,bool Visible=false)
 {
     public string DisplayCommand=>Arguments.Count==0?Executable:$"{Executable} {string.Join(' ',Arguments.Select(Quote))}";
     static string Quote(string value)=>value.Any(char.IsWhiteSpace)?$"\"{value.Replace("\"","\\\"")}\"":value;
@@ -18,7 +18,7 @@ public sealed class LaboratoryProcessRunner
     static readonly HashSet<string> TrustedCommands=new(StringComparer.OrdinalIgnoreCase){"python","python.exe","python3","python3.exe","py","py.exe","dotnet","dotnet.exe","node","node.exe","uv","uv.exe"};
     string rootPath;
     readonly ConcurrentDictionary<int,RunningProcess> running=new();
-    sealed record RunningProcess(Process Process,BoundedTextBuffer Stdout,BoundedTextBuffer Stderr,DateTime Started,Task Pumps);
+    sealed record RunningProcess(Process Process,BoundedTextBuffer Stdout,BoundedTextBuffer Stderr,DateTime Started,Task Pumps,bool Visible=false);
     public LaboratoryProcessRunner(string rootPath)=>this.rootPath=Path.GetFullPath(rootPath);
     public void SetRootPath(string path)=>rootPath=Path.GetFullPath(path);
 
@@ -29,7 +29,8 @@ public sealed class LaboratoryProcessRunner
         catch(DirectoryNotFoundException error){var input=Optional(arguments,"working_directory")??".";var basePath=executionContext?.WorkspaceRoot??rootPath;return new(LaboratoryPathResolver.DescribeDirectoryFailure(input,basePath,error),input,IsError:true,Status:"NotFound"){ExplicitOutcome=LaboratoryToolOutcome.NotFound,FailurePhase="working_directory",ErrorKind="directory_not_found",ExceptionType=error.GetType().FullName};}
         catch(InvalidOperationException error) when(error.Message.Contains("path outside",StringComparison.OrdinalIgnoreCase)||error.Message.Contains("symbolic",StringComparison.OrdinalIgnoreCase)||error.Message.Contains("junction",StringComparison.OrdinalIgnoreCase)){var input=Optional(arguments,"working_directory")??".";return new(LaboratoryPathResolver.DescribeDirectoryFailure(input,executionContext?.WorkspaceRoot??rootPath,error),input,IsError:true,Status:"Blocked"){ExplicitOutcome=LaboratoryToolOutcome.Blocked,FailurePhase="working_directory",ErrorKind="directory_blocked"};}
         catch(InvalidOperationException error){var invalid=error.Message.Contains("required",StringComparison.OrdinalIgnoreCase)||error.Message.Contains("must be",StringComparison.OrdinalIgnoreCase);return new($"ERROR: {error.Message}",Optional(arguments,"executable")??".",IsError:true,Status:invalid?"InvalidArguments":"Blocked"){ExplicitOutcome=invalid?LaboratoryToolOutcome.InvalidArguments:LaboratoryToolOutcome.Blocked};}
-        var request=new LaboratoryExecutionRequest(executable,commandArguments,workingDirectory,timeoutSeconds,resolvedExecutable);
+        var visible=arguments.TryGetProperty("visible",out var visibleValue)&&visibleValue.ValueKind==JsonValueKind.True;
+        var request=new LaboratoryExecutionRequest(executable,commandArguments,workingDirectory,timeoutSeconds,resolvedExecutable,visible);
         var permissionDecision=fullAccess?"BypassedFullAccess":"UserApprovalPending";
         if(!fullAccess)
         {
@@ -38,10 +39,18 @@ public sealed class LaboratoryProcessRunner
             permissionDecision=approved?"ApprovedByUser":"DeniedByUser";
             if(!approved)return new LaboratoryToolResult("EXECUTION_DENIED: пользователь не разрешил запуск процесса.",request.DisplayCommand,IsError:true,Status:"Denied"){PermissionDecision=permissionDecision,ResolvedPath=resolvedExecutable,WorkingDirectory=workingDirectory};
         }
-        var startInfo=new ProcessStartInfo{FileName=resolvedExecutable,WorkingDirectory=workingDirectory,UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true};foreach(var argument in commandArguments)startInfo.ArgumentList.Add(argument);
-        startInfo.Environment["PYTHONUTF8"]="1";startInfo.Environment["PYTHONIOENCODING"]="utf-8";
-        RefreshPath(startInfo);
-        if(arguments.TryGetProperty("environment",out var environment)&&environment.ValueKind==JsonValueKind.Object)foreach(var entry in environment.EnumerateObject())if(entry.Value.ValueKind==JsonValueKind.String)startInfo.Environment[entry.Name]=entry.Value.GetString();
+        if(visible&&Optional(arguments,"stdin") is not null)
+            return new("ERROR: stdin cannot be redirected for visible launches.",request.DisplayCommand,IsError:true,Status:"InvalidArguments"){ExplicitOutcome=LaboratoryToolOutcome.InvalidArguments};
+        if(visible&&arguments.TryGetProperty("environment",out _))
+            return new("ERROR: custom environment is unavailable for visible shell launches.",request.DisplayCommand,IsError:true,Status:"InvalidArguments"){ExplicitOutcome=LaboratoryToolOutcome.InvalidArguments};
+        var startInfo=new ProcessStartInfo{FileName=resolvedExecutable,WorkingDirectory=workingDirectory,UseShellExecute=visible,RedirectStandardInput=!visible,RedirectStandardOutput=!visible,RedirectStandardError=!visible,CreateNoWindow=!visible};foreach(var argument in commandArguments)startInfo.ArgumentList.Add(argument);
+        if(visible)startInfo.WindowStyle=ProcessWindowStyle.Normal;
+        else
+        {
+            startInfo.Environment["PYTHONUTF8"]="1";startInfo.Environment["PYTHONIOENCODING"]="utf-8";
+            RefreshPath(startInfo);
+            if(arguments.TryGetProperty("environment",out var environment)&&environment.ValueKind==JsonValueKind.Object)foreach(var entry in environment.EnumerateObject())if(entry.Value.ValueKind==JsonValueKind.String)startInfo.Environment[entry.Name]=entry.Value.GetString();
+        }
         Encoding encoding;
         try{encoding=ResolveEncoding(Optional(arguments,"output_encoding")??"utf-8");}
         catch(InvalidOperationException error){return new("ERROR: "+error.Message,request.DisplayCommand,IsError:true,Status:"InvalidArguments");}
@@ -49,7 +58,15 @@ public sealed class LaboratoryProcessRunner
         Task pumps=Task.CompletedTask;
         try
         {
-            if(!process.Start()){stdout.Close();stderr.Close();process.Dispose();return new LaboratoryToolResult("ERROR: process did not start",request.DisplayCommand,IsError:true,Status:"Failed"){ExplicitOutcome=LaboratoryToolOutcome.Failed,ResolvedPath=resolvedExecutable,WorkingDirectory=workingDirectory,PermissionDecision=permissionDecision,ExecutionDurationMilliseconds=clock.ElapsedMilliseconds};}pumps=Task.WhenAll(stdout.PumpAsync(process.StandardOutput.BaseStream,encoding),stderr.PumpAsync(process.StandardError.BaseStream,encoding));
+            if(!process.Start()){stdout.Close();stderr.Close();process.Dispose();return new LaboratoryToolResult("ERROR: process did not start",request.DisplayCommand,IsError:true,Status:"Failed"){ExplicitOutcome=LaboratoryToolOutcome.Failed,ResolvedPath=resolvedExecutable,WorkingDirectory=workingDirectory,PermissionDecision=permissionDecision,ExecutionDurationMilliseconds=clock.ElapsedMilliseconds};}
+            if(visible)
+            {
+                var exited=process.HasExited;
+                running[process.Id]=new(process,stdout,stderr,DateTime.UtcNow,Task.CompletedTask,true);
+                return new LaboratoryToolResult($"PID: {process.Id}\nSTATUS: {(exited?"Exited":"Running")}\nStandard streams are not captured for visible launches. Window visibility is not verified.",request.DisplayCommand,Status:exited?(process.ExitCode==0?"Succeeded":"Failed"):"Running")
+                {ExplicitOutcome=exited?(process.ExitCode==0?LaboratoryToolOutcome.Success:LaboratoryToolOutcome.Failed):LaboratoryToolOutcome.Running,ExitCode=exited?process.ExitCode:null,WorkingDirectory=workingDirectory,ResolvedPath=resolvedExecutable,PermissionDecision=permissionDecision,ExecutionDurationMilliseconds=clock.ElapsedMilliseconds,IsError=exited&&process.ExitCode!=0};
+            }
+            pumps=Task.WhenAll(stdout.PumpAsync(process.StandardOutput.BaseStream,encoding),stderr.PumpAsync(process.StandardError.BaseStream,encoding));
             var background=arguments.TryGetProperty("background",out var bg)&&bg.ValueKind==JsonValueKind.True;
             if(Optional(arguments,"stdin") is { } input){await process.StandardInput.WriteAsync(input.AsMemory(),cancellationToken).ConfigureAwait(false);await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);}
             if(background){running[process.Id]=new(process,stdout,stderr,DateTime.UtcNow,pumps);return new LaboratoryToolResult($"STARTED: pid={process.Id}",request.DisplayCommand,Status:"Running"){ExplicitOutcome=LaboratoryToolOutcome.Running,WorkingDirectory=workingDirectory,ResolvedPath=resolvedExecutable,PermissionDecision=permissionDecision,ExecutionDurationMilliseconds=clock.ElapsedMilliseconds};}
@@ -70,11 +87,13 @@ public sealed class LaboratoryProcessRunner
     public LaboratoryToolResult Output(JsonElement args)
     {
         var id=Pid(args);if(!running.TryGetValue(id,out var item))return new LaboratoryToolResult("ERROR: unknown process",id.ToString(),IsError:true,Status:"NotFound"){ExplicitOutcome=LaboratoryToolOutcome.NotFound};
+        if(item.Visible)return new LaboratoryToolResult("Standard streams are not captured for visible launches.",id.ToString(),IsError:true,Status:"Unavailable"){ExplicitOutcome=LaboratoryToolOutcome.Blocked};
         var stdout=item.Stdout.TakeNew();var stderr=item.Stderr.TakeNew();return new LaboratoryToolResult($"PID: {id}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}",id.ToString()){ExplicitOutcome=LaboratoryToolOutcome.SuccessUnchanged,StateChanged=false,StandardOutput=stdout,StandardError=stderr,StandardOutputReference=item.Stdout.FullOutputPath,StandardErrorReference=item.Stderr.FullOutputPath};
     }
     public async Task<LaboratoryToolResult> WriteStdinAsync(JsonElement args,CancellationToken token)
     {
         var id=Pid(args);if(!running.TryGetValue(id,out var item))return new LaboratoryToolResult("ERROR: unknown process",id.ToString(),IsError:true,Status:"NotFound"){ExplicitOutcome=LaboratoryToolOutcome.NotFound};if(item.Process.HasExited)return new LaboratoryToolResult("ERROR: process is not running",id.ToString(),IsError:true,Status:"Failed"){ExplicitOutcome=LaboratoryToolOutcome.Failed};
+        if(item.Visible)return new LaboratoryToolResult("Standard input is not redirected for visible launches.",id.ToString(),IsError:true,Status:"Unavailable"){ExplicitOutcome=LaboratoryToolOutcome.Blocked};
         await item.Process.StandardInput.WriteAsync(Required(args,"text").AsMemory(),token);await item.Process.StandardInput.FlushAsync(token);return new LaboratoryToolResult("OK: stdin written",id.ToString(),Status:"Succeeded"){ExplicitOutcome=LaboratoryToolOutcome.Success,StateChanged=null};
     }
     public async Task<LaboratoryToolResult> StopAsync(JsonElement args)

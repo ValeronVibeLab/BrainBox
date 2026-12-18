@@ -11,23 +11,23 @@ internal static class Program
     {
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         var type=typeof(LaboratoryAgent).Assembly.GetType("LunaLocalLlm.ContextSettingsWindow",true)!;
-        foreach(var mode in Enum.GetValues<AgentContextMode>())
+        foreach(var inspect in new[]{true,false})
         {
-            var window=(Window)Activator.CreateInstance(type,mode,true)!;
+            var window=(Window)Activator.CreateInstance(type,inspect,new AgentModuleSettings())!;
             var enabled=(bool)type.GetProperty("InspectorEnabled",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(window)!;
-            Check(enabled,"Inspector initial state");
+            Check(enabled==inspect,"Inspector initial state");
             Check(window.WindowStyle==WindowStyle.None&&WindowChrome.GetWindowChrome(window)!=null,"Context theme");
             var labels=Descendants(window).OfType<Button>().Select(b=>b.Content?.ToString()).ToArray();
             Check(labels.Contains("Открыть папку контекста"),"Context folder action");
-            Check(labels.Contains("Настроить модули памяти")== (mode==AgentContextMode.ReflectiveAgent),"Mode-specific settings");
+            Check(labels.Contains("Лимиты агента"),"Agent limits action");
             window.Close();
         }
-        foreach(var window in new Window[]{new ActiveReviewSettingsWindow(new()),new AdaptiveMemorySettingsWindow(new()),new AdaptiveMemoryRevisionsWindow(),new AgentExecutionWindow(new()),new MemoryModulesWindow(new())})
+        foreach(var window in new Window[]{new AgentExecutionWindow(new())})
         {
             Check(window.WindowStyle==WindowStyle.None,"Auxiliary window theme: "+window.Title);
             window.Close();
         }
-        Console.WriteLine("PASS: 7 context modes, folder actions and 5 auxiliary windows constructed on STA.");
+        Console.WriteLine("PASS: current context settings, folder action and agent limits window constructed on STA.");
         app.Shutdown();
     }
     static IEnumerable<DependencyObject> Descendants(DependencyObject root)

@@ -4,7 +4,7 @@ using LunaLocalLlm;
 var tests = new (string Name, Action Body)[]
 {
     ("Process test report parsing", EfficiencyTestReports),
-    ("State and test completion evidence", EfficiencyCompletion),
+    ("Current task observation and test evidence", TaskObservation),
     ("Explicit process encodings and raw bytes", EfficiencyEncodings),
     ("Compact process presentation", EfficiencyPresentation),
     ("Full development history activity exclusion", EfficiencyHistory),
@@ -81,7 +81,6 @@ var tests = new (string Name, Action Body)[]
     ,("Workspace paths and process failure evidence",WorkspacePathAndFailureEvidence)
     ,("Safe source editing and whitespace diagnostics",SafeSourceEditing)
     ,("Laboratory validates tool schemas before execution", LaboratoryToolArgumentSchemas)
-    ,("Laboratory allows text-only completion and bounds mutation correction", LaboratoryTaskGuardAutonomy)
 };
 
 if(Environment.GetEnvironmentVariable("BRAINBOX_INTEGRATION_TESTS")=="1")
@@ -357,25 +356,6 @@ static void LaboratoryToolArgumentSchemas()
     True(LaboratoryToolArgumentValidator.Validate("unknown_tool",unknown.RootElement,schemas)?.Contains("unknown tool") == true,"unknown tool was accepted");
 }
 
-static void LaboratoryTaskGuardAutonomy()
-{
-    var explanation=new LaboratoryTaskGuard("Explain what FizzBuzz is.");
-    True(explanation.EvaluateText("FizzBuzz is a simple divisibility exercise.")==LaboratoryCompletionDecision.Accept,"text-only explanation was forced to use tools");
-    var mutation=new LaboratoryTaskGuard("Please fix the bug in the file.");
-    True(mutation.EvaluateText("Here is how I would fix it.")==LaboratoryCompletionDecision.RetryForMutation,"mutation request did not receive its single correction");
-    True(mutation.EvaluateText("I fixed it.")==LaboratoryCompletionDecision.MutationUnconfirmed,"second unsupported mutation claim was accepted");
-    var completed=new LaboratoryTaskGuard("Create the requested file.");
-    completed.RecordToolResult("write_file",false,"OK: file created",LaboratoryToolOutcome.SuccessChanged);
-    True(completed.EvaluateText("Done.")==LaboratoryCompletionDecision.Accept&&!completed.CorrectionIssued,"completed mutation triggered a correction");
-    var alreadyDone=new LaboratoryTaskGuard("Replace the project value with READY.");
-    True(alreadyDone.EvaluateText("The file already contains READY.")==LaboratoryCompletionDecision.NoChangeRequired&&!alreadyDone.CorrectionIssued,"already-satisfied task triggered a correction");
-    var impossible=new LaboratoryTaskGuard("Исправь файл.");
-    True(impossible.EvaluateText("Изменить невозможно: файл недоступен.")==LaboratoryCompletionDecision.NoChangeRequired,"justified refusal was forced to mutate");
-    var denied=new LaboratoryTaskGuard("Create a file by running a Python program.");
-    denied.RecordToolResult("run_process",true,"EXECUTION_DENIED: user rejected the process",LaboratoryToolOutcome.Denied);
-    True(denied.EvaluateText("I will try another way.")==LaboratoryCompletionDecision.ExecutionDenied,"user denial could be bypassed by corrective action");
-}
-
 static void LaboratoryRealAgentIntegration()
 {
     var model=Environment.GetEnvironmentVariable("BRAINBOX_TEST_MODEL");True(!string.IsNullOrWhiteSpace(model)&&File.Exists(model),"BRAINBOX_TEST_MODEL must identify an existing GGUF");
@@ -555,8 +535,8 @@ static void LaboratoryProgressWarning()
     True(monitor.Observe("run_process",sameArguments,"ERROR: build failed",true)==null,"first failure warned");
     True(monitor.Observe("process_status","pid 1","STATUS: Running",false)==null,"polling warned");
     True(monitor.Observe("run_process",sameArguments,"ERROR: build failed",true)==null,"second failure warned");
-    var warning=monitor.Observe("run_process",sameArguments,"ERROR: build failed",true);True(warning is not null&&warning.Contains("Do not retry unchanged arguments",StringComparison.Ordinal)&&warning.Contains("change the path or strategy",StringComparison.Ordinal),"repeat failure did not provide actionable diagnostics");
-    True(monitor.Observe("run_process","{\"executable\":\"python\",\"arguments\":[\"other.py\"]}","ERROR: build failed",true)==null,"changed arguments were treated as the same failed action");
+    var warning=monitor.Observe("run_process",sameArguments,"ERROR: build failed",true);True(warning is not null&&warning.Contains("Repeated failure in run_process",StringComparison.Ordinal)&&warning.Contains("Change the approach",StringComparison.Ordinal),"repeat failure did not provide actionable diagnostics");
+    True(monitor.Observe("run_process","{\"executable\":\"python\",\"arguments\":[\"other.py\"]}","ERROR: build failed",true)==null,"fourth failure should not warn again before the next threshold");
     True(monitor.Observe("write_file","file A","OK",false)==null,"success warned");
     True(monitor.Observe("run_process",sameArguments,"ERROR: build failed",true)==null,"progress did not reset warning");
 }
@@ -829,7 +809,9 @@ static void WorkspacePathAndFailureEvidence()
     var monitor=new LaboratoryActionMonitor();
     True(monitor.Observe("run_process","a","ModuleNotFoundError: No module named 'msvccompiler'",true)==null,"premature warning");
     True(monitor.Observe("python_environment","b","ModuleNotFoundError: No module named 'msvccompiler'",true)==null,"premature warning");
-    True(monitor.Observe("run_process","c","ModuleNotFoundError: No module named 'msvccompiler'",true)!=null,"shared failure cause not detected");
+    True(monitor.Observe("run_process","c","ModuleNotFoundError: No module named 'msvccompiler'",true)==null,"different tools must maintain separate failure counts");
+    True(monitor.Observe("run_process","d","ModuleNotFoundError: No module named 'msvccompiler'",true)==null,"second same-tool failure warned prematurely");
+    True(monitor.Observe("run_process","e","ModuleNotFoundError: No module named 'msvccompiler'",true)!=null,"same tool and cause with different arguments was not detected");
 }
 
 static void ToolDeliveryAndProjectPagination()
@@ -876,17 +858,17 @@ static void EfficiencyTestReports()
     True(TestOutputParser.Parse("a failed attempt, passed later").Status==TestRunStatus.Unknown,"loose word detection");
     True(TestOutputParser.Parse("hello",false).Status==TestRunStatus.NotApplicable,"non-test command");
 }
-static void EfficiencyCompletion()
+static void TaskObservation()
 {
-    var guard=new LaboratoryTaskGuard("Исправь файл и запусти тесты.");
-    guard.RecordToolResult("replace_text",false,"unchanged",LaboratoryToolOutcome.SuccessUnchanged,false);
-    True(!guard.SuccessfulMutation,"unchanged counted as mutation");
-    guard.RecordToolResult("write_file",false,"changed",LaboratoryToolOutcome.SuccessChanged,true);
-    True(guard.EvaluateText("done")==LaboratoryCompletionDecision.TestsUnconfirmed,"tests not required");
-    guard.RecordToolResult("run_process",false,"exit 0",LaboratoryToolOutcome.Success,null,new(TestRunStatus.Failed,3,2,1));
-    True(guard.EvaluateText("done")==LaboratoryCompletionDecision.TestsFailed,"failed tests ignored");
-    guard.RecordToolResult("run_process",false,"passed",LaboratoryToolOutcome.Success,null,new(TestRunStatus.Passed,3,3,0));
-    True(guard.EvaluateText("done")==LaboratoryCompletionDecision.Accept,"passing test rerun rejected");
+    var observer=new LaboratoryTaskObserver();
+    observer.Observe(new LaboratoryToolResult("unchanged","file"){StateChanged=false});
+    True(observer.ConfirmedChanges==0,"unchanged counted as mutation");
+    observer.Observe(new LaboratoryToolResult("changed","file"){StateChanged=true});
+    True(observer.ConfirmedChanges==1,"successful change not counted");
+    observer.Observe(new LaboratoryToolResult("failed tests","run_process"){ExitCode=0,TestSummary=new(TestRunStatus.Failed,3,2,1)});
+    True(observer.TestRuns==1&&observer.Errors==1,"failed tests with exit code 0 were not observed");
+    observer.Observe(new LaboratoryToolResult("passed tests","run_process"){ExitCode=0,TestSummary=new(TestRunStatus.Passed,3,3,0)});
+    True(observer.Operations==4&&observer.TestRuns==2&&observer.Errors==1,"passing rerun was not counted correctly");
 }
 static void EfficiencyEncodings()=>WithProcessRunner((runner,root)=>
 {

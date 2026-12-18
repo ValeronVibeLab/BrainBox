@@ -15,9 +15,11 @@ function Invoke-NativeCapture([string]$FilePath,[string[]]$Arguments){
         return [pscustomobject]@{Output=(($lines|ForEach-Object{$_.ToString()}) -join "`n");ExitCode=$code}
     }finally{$ErrorActionPreference=$previous}
 }
-function Copy-RuntimeDirectory([string]$Source,[string]$Destination){
+function Copy-RuntimeDirectory([string]$Source,[string]$Destination,[string[]]$ExcludedFiles=@()){
     New-Item -ItemType Directory -Force -Path $Destination | Out-Null
-    & robocopy.exe $Source $Destination /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    $options=@('/E','/R:2','/W:1','/NFL','/NDL','/NJH','/NJS','/NP')
+    if($ExcludedFiles.Count){$options+=@('/XF')+$ExcludedFiles}
+    & robocopy.exe $Source $Destination @options | Out-Null
     if($LASTEXITCODE -ge 8){throw "Runtime copy failed ($LASTEXITCODE): $Source"}
 }
 $projectRoot=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -81,7 +83,20 @@ foreach($entry in @(@{Source='server.py';Target='VoiceRuntime\server.py'},@{Sour
     $sourceRoot=if($entry.Target.StartsWith('VoiceRuntime')){$VoiceRuntimeSource}else{$WhisperRuntimeSource}
     $sourcePath=Join-Path $sourceRoot $entry.Source
     if((Get-Item -LiteralPath $sourcePath).PSIsContainer){
-        Copy-RuntimeDirectory $sourcePath $destination
+        $excluded=@()
+        if($entry.Target -eq 'VoiceRuntime\runtime'){
+            # robocopy matches file names reliably across nested directories.
+            # Reject other files with these names before excluding them.
+            foreach($name in 'nakdimon.onnx','model.onnx'){
+                $expected=if($name -eq 'nakdimon.onnx'){'hebrew\nakdimon.onnx'}else{'tashkeel\model.onnx'}
+                $matches=@(Get-ChildItem -LiteralPath $sourcePath -Recurse -File -Filter $name)
+                foreach($match in $matches){
+                    if(-not $match.FullName.EndsWith("piper\$expected",[StringComparison]::OrdinalIgnoreCase)){throw "Unexpected voice model: $($match.FullName)"}
+                }
+            }
+            $excluded=@('nakdimon.onnx','model.onnx')
+        }
+        Copy-RuntimeDirectory $sourcePath $destination $excluded
     }else{Copy-Item -LiteralPath $sourcePath -Destination $destination -Force}
 }
 & (Join-Path $PSScriptRoot 'Prepare-NumPySystemRuntime.ps1') -RuntimeRoot (Join-Path $OutputPath 'VoiceRuntime\runtime')

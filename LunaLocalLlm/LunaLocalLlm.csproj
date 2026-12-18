@@ -10,7 +10,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>Assets\BrainBoxIcon.ico</ApplicationIcon>
     <CoreBuild Condition="'$(CoreBuild)' == ''">false</CoreBuild>
-    <Version>0.4.2-beta</Version>
+    <Version>0.4.3-beta</Version>
   </PropertyGroup>
 
   <ItemGroup>

@@ -1,4 +1,6 @@
-# BrainBox Core 0.4.2-beta
+# BrainBox Core 0.4.3-beta
+
+В 0.4.3-beta из portable исключены две неиспользуемые модели Piper. Русский синтез Lira проверен на семи примерах.
 
 Актуальные инструкции для разработки: [docs/current](docs/current/README.md). Исторические документы ниже и в `LunaLocalLlm` относятся к указанным в них версиям.
 

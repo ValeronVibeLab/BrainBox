@@ -485,7 +485,7 @@ if(!MicrosoftRuntimeRequirement.IsCompatibleInstalledRuntime())BrainBoxDialog.Sh
         if(gen!=null)
         {
             if(laboratorySupplements==null||laboratoryChat!=currentChat)return;
-            PromptBox.Clear();laboratorySupplements.Add(text);currentChat.Messages.Add(new ChatMessage("user",text));SaveChats();RefreshChatList();UpdateCopyChatAvailability();AddMessage(AppText.UserSender,text,"#7899B7",true);SetVoiceStatus(AppText.Pick("Дополнение принято","Note added"));return;
+            PromptBox.Clear();var supplementMessage=new ChatMessage("user",text);laboratorySupplements.Add(supplementMessage);currentChat.Messages.Add(supplementMessage);SaveChats();RefreshChatList();UpdateCopyChatAvailability();AddMessage(AppText.UserSender,text,"#7899B7",true);SetVoiceStatus(AppText.Pick("Дополнение принято","Note added"));return;
         }
         tts.Stop();var thinking=ThinkingCheck.IsChecked==true;var activeChat=currentChat;var modelPathForResponse=loadedModelPath;var laboratoryRequest=laboratory.Enabled;PromptBox.Clear();generationCancellationReason=null;gen=new();laboratorySupplements=laboratoryRequest?new LaboratorySupplementQueue():null;laboratoryChat=laboratoryRequest?activeChat:null;UpdateGenerationExclusiveControls();SendButton.IsEnabled=laboratoryRequest;SendButton.Content=laboratoryRequest?AppText.Pick("Дополнить задание","Add note"):AppText.Pick("Отправить","Send");PromptBox.IsEnabled=true;StopButton.IsEnabled=true;ThinkingCheck.IsEnabled=false;SetChatControls(false);
         var userMessage=new ChatMessage("user",text);activeChat.Messages.Add(userMessage);if(activeChat.Messages.Count(x=>x.role=="user")==1&&AppText.IsDefaultChatTitle(activeChat.Title))activeChat.Title=text.Length<=36?text:text[..36]+"…";SaveChats();RefreshChatList();UpdateCopyChatAvailability();
@@ -501,7 +501,7 @@ if(!MicrosoftRuntimeRequirement.IsCompatibleInstalledRuntime())BrainBoxDialog.Sh
             if(speechEnabled){try{tts.CleanResponseText=appPreferences.ResponseProcessing.CleanTextForSpeech;await tts.StartAsync(gen.Token);tts.BeginSpeech(gen.Token);}catch(Exception error){speechEnabled=false;VoiceCheck.IsChecked=false;tts.Stop();AudioDiagnostics.Log($"Lira startup failed: {error.Message}");BrainBoxDialog.Show(this,AppText.Pick("Озвучка","Voice"),AppText.Pick("Озвучка недоступна","Voice unavailable"),error.Message,BrainBoxDialogKind.Warning);}}
             if(laboratoryRequest)
             {
-                SetVoiceStatus(laboratory.ThinkingStatus);var laboratoryResponse=await laboratory.RunAsync(messages,gen.Token,laboratorySupplements,HistoryCheck.IsChecked==true?activeChat.Messages:null);answer.Append(laboratoryResponse);modelText??=AddMessage(AppText.ModelSender,"","#B58BDD",false);displayQueue.Enqueue(laboratoryResponse);if(speechEnabled)speech.Append(laboratoryResponse);
+                SetVoiceStatus(laboratory.ThinkingStatus);var laboratoryResponse=await laboratory.RunAsync(messages,gen.Token,laboratorySupplements,HistoryCheck.IsChecked==true?activeChat.Messages:null,activeChat.Id,userMessage.Id);answer.Append(laboratoryResponse);modelText??=AddMessage(AppText.ModelSender,"","#B58BDD",false);displayQueue.Enqueue(laboratoryResponse);if(speechEnabled)speech.Append(laboratoryResponse);
             }
             else
             {

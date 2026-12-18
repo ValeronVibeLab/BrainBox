@@ -3,11 +3,25 @@ using System.Text;
 using System.Text.Json;
 using LunaLocalLlm;
 
+if(Environment.GetEnvironmentVariable("BRAINBOX_DIALOGUE_RESUME_ROOT") is { } resumeRoot)
+{
+    await DialogueRealCheck.Resume(resumeRoot);
+    return;
+}
+
+if(Environment.GetEnvironmentVariable("BRAINBOX_DIALOGUE_REAL_TEST")=="1")
+{
+    await DialogueRealCheck.Run();
+    return;
+}
+
 static void Check(bool condition,string message){if(!condition)throw new Exception(message);}
 var root=Path.Combine(Path.GetTempPath(),"BrainBox-Baseline-Tests-"+Guid.NewGuid().ToString("N"));
 var ws=Path.Combine(root,"workspace");Directory.CreateDirectory(ws);
 await GgufPlanningChecks.Run(root);
 EnvironmentTraversalChecks.Run(root);
+ContextInspector.TestDirectory=Path.Combine(root,"dialogue-inspector");ContextInspector.Enabled=true;
+await DialogueHistoryChecks.Run(root,Check);
 ContextInspector.TestDirectory=Path.Combine(root,"inspector");ContextInspector.Enabled=true;
 var definitions=LaboratoryAgent.Definitions().Concat(LaboratoryAgent.LegacyDefinitions())
     .Concat(new[]{AgentHistoryArchive.Definition()}).Concat(ReflectivePlan.MemoryTools()).ToArray();

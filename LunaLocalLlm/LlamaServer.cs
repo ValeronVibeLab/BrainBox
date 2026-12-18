@@ -31,8 +31,8 @@ public sealed class LlamaServer
     internal AgentResourceSample ResourceSample()=>AgentResourceSample.Capture(process);
     static string StatePath => Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","llama-process.json");
     public LlamaServer(string? runtimeDirectory=null)=>this.runtimeDirectory=runtimeDirectory??AppContext.BaseDirectory;
-    internal void UseDiagnosticClient(HttpClient client)
-    { http=client;SupportsTools=true;SupportsSystemRole=true;contextSize=131072; }
+    internal void UseDiagnosticClient(HttpClient client,int diagnosticContextSize=131072)
+    { http=client;SupportsTools=true;SupportsSystemRole=true;contextSize=diagnosticContextSize; }
 
     public async Task StartAsync(string model,ModelProfile? profile=null)
     {

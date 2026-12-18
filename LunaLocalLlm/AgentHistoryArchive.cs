@@ -43,6 +43,88 @@ public sealed class AgentHistoryArchive
                     item.GetProperty("result").GetProperty("Text").GetString()??string.Empty));
         }
     }
+    public sealed record DialogueHistory(List<object> Messages,List<bool> Outcomes);
+    // Only archives explicitly linked to this chat and its persisted user message are eligible.
+    public static DialogueHistory RestoreDialogue(string root,Guid chatId,IReadOnlyList<ChatMessage> source)
+    {
+        var result=new List<object>();var outcomes=new List<bool>();var included=new HashSet<Guid>();
+        foreach(var message in source)
+        {
+            if(message.role is "system" or "activity" || included.Contains(message.Id))continue;
+            result.Add(new {message.role,message.content});
+            if(message.role!="user")continue;
+            string file=Path.Combine(root,message.Id.ToString("N"),"history.jsonl");
+            if(!File.Exists(file))continue;
+            try
+            {
+                var entries=File.ReadLines(file).Where(line=>line.Contains("\"kind\":\"dialogue-",StringComparison.Ordinal))
+                    .Select(line=>JsonDocument.Parse(line)).ToList();
+                try
+                {
+                    bool linked=entries.Any(d=>d.RootElement.GetProperty("kind").GetString()=="dialogue-link" &&
+                        d.RootElement.GetProperty("data").TryGetProperty("chatId",out var c)&&c.GetGuid()==chatId &&
+                        d.RootElement.GetProperty("data").GetProperty("messageId").GetGuid()==message.Id);
+                    if(!linked)continue;
+                    JsonElement? assistant=null;var replies=new List<(string Id,JsonElement Message,bool Success)>();
+                    void Flush()
+                    {
+                        if(assistant is not { } a||replies.Count==0)return;
+                        var node=JsonNode.Parse(a.GetRawText())!.AsObject();
+                        if(node["tool_calls"] is not JsonArray calls)return;
+                        var ids=replies.Select(r=>r.Id).ToHashSet();
+                        for(int i=calls.Count-1;i>=0;i--)
+                            if(!ids.Contains(calls[i]?["id"]?.GetValue<string>()??""))calls.RemoveAt(i);
+                        if(calls.Count==0)return;
+                        result.Add(node);
+                        foreach(var reply in replies)
+                        {
+                            result.Add(reply.Message);
+                            var call=calls.First(c=>c?["id"]?.GetValue<string>()==reply.Id);
+                            string? name=call?["function"]?["name"]?.GetValue<string>();
+                            if(name is not ("history_search" or "memory_read" or "memory_write"))outcomes.Add(reply.Success);
+                        }
+                    }
+                    foreach(var doc in entries)
+                    {
+                        var e=doc.RootElement;var kind=e.GetProperty("kind").GetString();var data=e.GetProperty("data");
+                        if(kind=="dialogue-assistant"){Flush();assistant=data.Clone();replies.Clear();}
+                        else if(kind=="dialogue-tool"&&assistant!=null)
+                            replies.Add((data.GetProperty("id").GetString()!,data.GetProperty("message").Clone(),data.GetProperty("success").GetBoolean()));
+                        else if(kind=="dialogue-supplement")
+                        {
+                            Flush();assistant=null;replies.Clear();
+                            var id=data.GetProperty("id").GetGuid();included.Add(id);
+                            result.Add(new {role="user",content=data.GetProperty("content").GetString()});
+                        }
+                    }
+                    Flush();
+                }
+                finally{foreach(var d in entries)d.Dispose();}
+            }
+            catch(Exception e) when(e is IOException or JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+            {throw new IOException("Cannot restore full history for task "+message.Id+".",e);}
+        }
+        return new(result,outcomes);
+    }
+    public void SeedOperations(IEnumerable<object> messages)
+    {
+        var calls=new Dictionary<string,(string Name,JsonElement Arguments)>();
+        foreach(var message in messages)
+        {
+            var m=JsonSerializer.SerializeToElement(message);
+            if(m.TryGetProperty("tool_calls",out var list)&&list.ValueKind==JsonValueKind.Array)
+                foreach(var call in list.EnumerateArray())
+                {
+                    var fn=call.GetProperty("function");var raw=fn.GetProperty("arguments").GetString()??"{}";
+                    using var args=JsonDocument.Parse(raw);
+                    calls[call.GetProperty("id").GetString()!]=(fn.GetProperty("name").GetString()!,args.RootElement.Clone());
+                }
+            if(!m.TryGetProperty("role",out var role)||role.GetString()!="tool")continue;
+            if(calls.TryGetValue(m.GetProperty("tool_call_id").GetString()!,out var callInfo)&&
+               callInfo.Name is not ("history_search" or "memory_read" or "memory_write"))
+                operations.Add(new(operations.Count+1,callInfo.Name,callInfo.Arguments,m.GetProperty("content").GetString()??""));
+        }
+    }
     public static object ReadableAssistantMessage(JsonElement message)
     {
         var node=JsonNode.Parse(message.GetRawText())!;

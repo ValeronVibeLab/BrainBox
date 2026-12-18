@@ -4,17 +4,19 @@ namespace LunaLocalLlm;
 public sealed class LaboratorySupplementQueue
 {
     readonly object sync=new();
-    readonly Queue<string> supplements=new();
+    readonly Queue<ChatMessage> supplements=new();
 
     public bool HasPending { get { lock(sync)return supplements.Count>0; } }
 
-    public void Add(string text)
+    public void Add(string text)=>Add(new ChatMessage("user",text));
+    public void Add(ChatMessage message)
     {
-        if(string.IsNullOrWhiteSpace(text))return;
-        lock(sync)supplements.Enqueue(text);
+        if(string.IsNullOrWhiteSpace(message.content))return;
+        lock(sync)supplements.Enqueue(message);
     }
 
-    public IReadOnlyList<string> TakeAll()
+    public IReadOnlyList<string> TakeAll()=>TakeMessages().Select(m=>m.content).ToArray();
+    public IReadOnlyList<ChatMessage> TakeMessages()
     {
         lock(sync)
         {

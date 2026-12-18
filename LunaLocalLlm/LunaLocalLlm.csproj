@@ -40,9 +40,9 @@
     <DefineConstants>$(DefineConstants);BRAINBOX_CORE</DefineConstants>
   </PropertyGroup>
 
-  <!-- Native inference runtime must accompany ordinary publish as well as packaged builds. -->
+  <!-- Supply the verified native runtime with BRAINBOX_LLAMA_RUNTIME_DIR. -->
   <ItemGroup>
-    <Content Include="bin\Release\net10.0-windows\llama*.exe;bin\Release\net10.0-windows\llama*.dll;bin\Release\net10.0-windows\ggml*.dll;bin\Release\net10.0-windows\mtmd.dll;bin\Release\net10.0-windows\libomp.dll;bin\Release\net10.0-windows\LICENSE-LLVM-OPENMP*" Condition="'$(ExcludeLlamaRuntime)' != 'true'">
+    <Content Include="$(BRAINBOX_LLAMA_RUNTIME_DIR)\llama*.exe;$(BRAINBOX_LLAMA_RUNTIME_DIR)\llama*.dll;$(BRAINBOX_LLAMA_RUNTIME_DIR)\ggml*.dll;$(BRAINBOX_LLAMA_RUNTIME_DIR)\mtmd.dll;$(BRAINBOX_LLAMA_RUNTIME_DIR)\libomp.dll;$(BRAINBOX_LLAMA_RUNTIME_DIR)\LICENSE-LLVM-OPENMP*" Condition="'$(ExcludeLlamaRuntime)' != 'true' and '$(BRAINBOX_LLAMA_RUNTIME_DIR)' != ''">
       <Link>%(Filename)%(Extension)</Link>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>

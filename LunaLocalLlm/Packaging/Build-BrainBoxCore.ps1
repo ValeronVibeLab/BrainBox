@@ -1,8 +1,9 @@
 param(
-    [string]$OutputPath = (Join-Path $PSScriptRoot '..\artifacts\BrainBox-Core-0.4.0-beta-win-x64'),
-    [string]$LlamaRuntimeSource = (Join-Path $PSScriptRoot '..\bin\Release\net10.0-windows'),
-    [string]$VoiceRuntimeSource = (Join-Path $PSScriptRoot '..\VoiceRuntime'),
-    [string]$WhisperRuntimeSource = (Join-Path $PSScriptRoot '..\WhisperRuntime')
+    [string]$DependencyRoot = (Join-Path $PSScriptRoot '..\..\..\..\Dependencies\BrainBox-0.4.2-beta'),
+    [string]$OutputPath = (Join-Path $PSScriptRoot '..\artifacts\BrainBox-Core-0.4.2-beta-win-x64'),
+    [string]$LlamaRuntimeSource,
+    [string]$VoiceRuntimeSource,
+    [string]$WhisperRuntimeSource
 )
 $ErrorActionPreference='Stop'
 function Invoke-NativeCapture([string]$FilePath,[string[]]$Arguments){
@@ -14,7 +15,15 @@ function Invoke-NativeCapture([string]$FilePath,[string[]]$Arguments){
         return [pscustomobject]@{Output=(($lines|ForEach-Object{$_.ToString()}) -join "`n");ExitCode=$code}
     }finally{$ErrorActionPreference=$previous}
 }
+function Copy-RuntimeDirectory([string]$Source,[string]$Destination){
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    & robocopy.exe $Source $Destination /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    if($LASTEXITCODE -ge 8){throw "Runtime copy failed ($LASTEXITCODE): $Source"}
+}
 $projectRoot=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if(-not $LlamaRuntimeSource){$LlamaRuntimeSource=Join-Path $DependencyRoot 'llama'}
+if(-not $VoiceRuntimeSource){$VoiceRuntimeSource=Join-Path $DependencyRoot 'VoiceRuntime'}
+if(-not $WhisperRuntimeSource){$WhisperRuntimeSource=Join-Path $DependencyRoot 'WhisperRuntime'}
 if(Test-Path -LiteralPath $OutputPath){throw 'Choose a new output directory; an existing build is never deleted automatically.'}
 foreach($source in @($LlamaRuntimeSource,$VoiceRuntimeSource,$WhisperRuntimeSource)){
     if(-not(Test-Path -LiteralPath $source -PathType Container)){throw "Runtime source directory does not exist: $source"}
@@ -50,8 +59,15 @@ foreach($file in 'LICENSE.txt','ThirdPartyNotices.txt'){
     if(-not(Test-Path -LiteralPath (Join-Path $dotnetRoot $file))){throw "Missing .NET notice source: $file"}
 }
 $OutputPath=[IO.Path]::GetFullPath($OutputPath)
-New-Item -ItemType Directory -Force -Path (Split-Path $OutputPath -Parent) | Out-Null
-dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -p:Version=0.4.0-beta -p:DebugType=None -p:ExcludeVoiceRuntime=true -p:ExcludeWhisperRuntime=true -p:ExcludeLlamaRuntime=true -o $OutputPath
+$outputParent=Split-Path $OutputPath -Parent
+if(-not(Test-Path -LiteralPath $outputParent -PathType Container)){New-Item -ItemType Directory -Force -Path $outputParent | Out-Null}
+$previousLlamaRuntime=$env:BRAINBOX_LLAMA_RUNTIME_DIR
+try {
+    $env:BRAINBOX_LLAMA_RUNTIME_DIR=$LlamaRuntimeSource
+    dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -p:Version=0.4.2-beta -p:DebugType=None -p:ExcludeVoiceRuntime=true -p:ExcludeWhisperRuntime=true -p:ExcludeLlamaRuntime=true -o $OutputPath
+} finally {
+    $env:BRAINBOX_LLAMA_RUNTIME_DIR=$previousLlamaRuntime
+}
 if($LASTEXITCODE -ne 0){throw 'Core publish failed.'}
 foreach($entry in @(@{Source='server.py';Target='VoiceRuntime\server.py'},@{Source='runtime';Target='VoiceRuntime\runtime'},@{Source='models';Target='VoiceRuntime\models'},@{Source='Release';Target='WhisperRuntime\Release'},@{Source='ggml-base.bin';Target='WhisperRuntime\ggml-base.bin'})){
     $destination=Join-Path $OutputPath $entry.Target
@@ -60,15 +76,15 @@ foreach($entry in @(@{Source='server.py';Target='VoiceRuntime\server.py'},@{Sour
     $sourceRoot=if($entry.Target.StartsWith('VoiceRuntime')){$VoiceRuntimeSource}else{$WhisperRuntimeSource}
     $sourcePath=Join-Path $sourceRoot $entry.Source
     if((Get-Item -LiteralPath $sourcePath).PSIsContainer){
-        New-Item -ItemType Directory -Force -Path $destination | Out-Null
-        Get-ChildItem -LiteralPath $sourcePath -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $destination -Recurse -Force }
+        Copy-RuntimeDirectory $sourcePath $destination
     }else{Copy-Item -LiteralPath $sourcePath -Destination $destination -Force}
 }
 & (Join-Path $PSScriptRoot 'Prepare-NumPySystemRuntime.ps1') -RuntimeRoot (Join-Path $OutputPath 'VoiceRuntime\runtime')
 foreach($pattern in 'llama*.exe','llama*.dll','ggml*.dll','ggml*.exe','mtmd.dll','libomp.dll','LICENSE-LLVM-OPENMP*'){
     Get-ChildItem -LiteralPath $LlamaRuntimeSource -File -Filter $pattern | Copy-Item -Destination $OutputPath -Force
 }
-Copy-Item (Join-Path $PSScriptRoot 'CORE-0.3-README.md') (Join-Path $OutputPath 'README.md')
+Copy-Item (Join-Path $PSScriptRoot 'BRAINBOX_CORE_GUIDE.md') (Join-Path $OutputPath 'BRAINBOX_CORE_GUIDE.md')
+Copy-Item (Join-Path $PSScriptRoot 'CORE-README.txt') (Join-Path $OutputPath 'README.txt')
 Copy-Item (Join-Path $PSScriptRoot 'VOICE_LICENSES.md') (Join-Path $OutputPath 'VOICE_LICENSES.md')
 Copy-Item (Join-Path $projectRoot '..\LICENSE') (Join-Path $OutputPath 'LICENSE')
 $licenses=Join-Path $OutputPath 'licenses'
@@ -90,7 +106,7 @@ if(Test-Path -LiteralPath (Join-Path $OutputPath 'prerequisites\VC_redist.x64.ex
 foreach($pattern in 'TtsRuntime','torch','torchgen'){
     if(Get-ChildItem -LiteralPath $OutputPath -Recurse -Directory -Filter $pattern){throw "Unwanted legacy runtime: $pattern"}
 }
-Write-Host "BrainBox Core 0.4.0-beta ready: $OutputPath"
+Write-Host "BrainBox Core 0.4.2-beta ready: $OutputPath"
 $gitRoot=(& git -C $projectRoot rev-parse --show-toplevel 2>$null)
 if($LASTEXITCODE -eq 0 -and $gitRoot){
     $commit=(& git -C $gitRoot rev-parse HEAD).Trim()

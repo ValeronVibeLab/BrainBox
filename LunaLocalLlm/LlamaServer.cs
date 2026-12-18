@@ -28,6 +28,7 @@ public sealed class LlamaServer
     public bool SupportsSystemRole { get; private set; }
     public bool SupportsTools { get; private set; }
     public int ContextSize => contextSize;
+    internal ModelProfile ActiveProfile=>activeProfile.Copy();
     internal AgentResourceSample ResourceSample()=>AgentResourceSample.Capture(process);
     static string StatePath => Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","llama-process.json");
     public LlamaServer(string? runtimeDirectory=null)=>this.runtimeDirectory=runtimeDirectory??AppContext.BaseDirectory;

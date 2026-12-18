@@ -6,9 +6,9 @@ namespace LunaLocalLlm;
 
 public sealed record ContextMemoryPolicy
 {
-    public int MaximumGiB { get; init; }=48;
-    public int ReserveGiB { get; init; }=16;
-    public int SafetyPercent { get; init; }=15;
+    public int MaximumGiB { get; init; }=0;
+    public int ReserveGiB { get; init; }=8;
+    public int SafetyPercent { get; init; }=5;
     public int AdditionalGiB { get; init; }=1;
     public string? Validate()=>MaximumGiB is <0 or >1024 || ReserveGiB is <0 or >1024 ||
         SafetyPercent is <0 or >1000 || AdditionalGiB is <0 or >1024
@@ -18,7 +18,7 @@ public sealed record ContextMemoryPolicy
 public sealed class ModelProfile
 {
     public int ProfileVersion { get; set; }
-    public bool AutomaticContext { get; set; }
+    public bool AutomaticContext { get; set; } = true;
     public ContextMemoryPolicy MemoryPolicy { get; set; }=new();
     public double Temperature { get; set; } = 0.5;
     public double TopP { get; set; } = 0.95;

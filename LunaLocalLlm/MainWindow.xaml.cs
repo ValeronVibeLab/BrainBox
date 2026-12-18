@@ -106,16 +106,6 @@ public partial class MainWindow : Window
     void UpdateModelSourceUi(){var cloud=IsOpenAiSource();UpdateContextStatus();ModelSourceLabel.Text=AppText.Pick("Источник","Source");OpenAiModelBox.Visibility=cloud?Visibility.Visible:Visibility.Collapsed;RefreshOpenAiModelsButton.Visibility=cloud?Visibility.Visible:Visibility.Collapsed;OpenAiModeHint.Visibility=cloud?Visibility.Visible:Visibility.Collapsed;OpenAiModeHint.Text=AppText.Pick("OpenAI API: нажмите «Обновить модели» после настройки OPENAI_API_KEY.","OpenAI API: click Refresh models after configuring OPENAI_API_KEY.");BrowseModelButton.Visibility=cloud?Visibility.Collapsed:Visibility.Visible;ModelSettingsButton.Visibility=cloud?Visibility.Collapsed:Visibility.Visible;if(!cloud){UpdateModelSelectionPanel();SetModelPowerState(loadedModelPath!=null,loadedModelPath!=null||!string.IsNullOrWhiteSpace(selectedModelPath));return;}var model=SelectedOpenAiModel();ModelPathBox.Text=string.IsNullOrWhiteSpace(model)?AppText.Pick("Модель OpenAI не выбрана","No OpenAI model selected"):"OpenAI · "+model;ModelPathBox.Foreground=(Brush)new BrushConverter().ConvertFromString("#7AB6D2")!;ModelSelectionPanel.Background=(Brush)new BrushConverter().ConvertFromString("#1D1D25")!;ModelSelectionPanel.BorderBrush=(Brush)new BrushConverter().ConvertFromString("#46616F")!;ModelSelectionPanel.BorderThickness=new Thickness(2);ModelSelectionPanel.ToolTip=AppText.Pick("Список обновляется через OpenAI API и зависит от прав ключа.","The list is refreshed through the OpenAI API and depends on key permissions.");ConfigureOpenAiButton();}
     void ConfigureChatInstructionMenu(){var menu=new System.Windows.Controls.ContextMenu();var edit=new System.Windows.Controls.MenuItem{Header=AppText.Pick("Инструкции чата…","Chat instructions…")};edit.Click+=ChatInstructions_Click;menu.Items.Add(edit);ChatList.ContextMenu=menu;}
     void ConfigureComposerLayout(){PromptBox.MinHeight=64;PromptBox.MaxHeight=160;SendButton.Height=64;SendButton.MinWidth=92;SendButton.VerticalAlignment=VerticalAlignment.Bottom;}
-    void ModelBarGrid_SizeChanged(object sender,SizeChangedEventArgs e)
-    {
-        if(ContextStatusBadge==null)return;
-        bool narrow=e.NewSize.Width<620;
-        Grid.SetRow(ContextStatusBadge,narrow?1:0);
-        Grid.SetColumn(ContextStatusBadge,narrow?0:1);
-        Grid.SetColumnSpan(ContextStatusBadge,narrow?2:1);
-        ContextStatusBadge.HorizontalAlignment=narrow?HorizontalAlignment.Left:HorizontalAlignment.Right;
-        ContextStatusBadge.Margin=narrow?new Thickness(0,0,0,3):new Thickness(8,0,0,0);
-    }
     void UpdateModelBarLayout()
     {
         if(ModelBarGrid.ActualWidth<=0)return;

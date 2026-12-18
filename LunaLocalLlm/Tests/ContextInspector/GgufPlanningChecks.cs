@@ -27,13 +27,16 @@ internal static class GgufPlanningChecks
         Check(split.FirstPath==Part(1)&&split.Parts.Count==3&&split.TotalBytes==Enumerable.Range(1,3).Sum(i=>new FileInfo(Part(i)).Length),"Split resolution");
         var plan=ContextPlanner.BuildPlan(split,16000,1,100,10,20000);
         Check(plan.FileBytes==split.TotalBytes&&plan.WeightMiB>=plan.FileMiB&&plan.ContextSize==16000&&plan.FitsBudget,"Plan accounting");
-        var large=ContextPlanner.BuildPlan(split with{TotalBytes=45L*1024*1024*1024},16000,100,453,332,70000);
+        var legacyPolicy=new ContextMemoryPolicy{MaximumGiB=48,ReserveGiB=16,SafetyPercent=15};
+        var large=ContextPlanner.BuildPlan(split with{TotalBytes=45L*1024*1024*1024},16000,100,453,332,70000,legacyPolicy);
         Check(!large.FitsBudget&&large.BudgetMiB==ContextPlanner.AbsoluteBudgetMiB&&large.ReserveMiB>0,"Over budget");
         var experiment=new ContextMemoryPolicy{MaximumGiB=0,ReserveGiB=8,SafetyPercent=5,AdditionalGiB=1};
         var custom=ContextPlanner.BuildPlan(split,16000,100,100,10,20000,experiment);
         Check(custom.BudgetMiB==20000-8192&&custom.RequiredMiB==1245&&custom.Policy==experiment,"Custom memory policy");
         Check(ContextPlanner.CalculateBudget(100*1024,experiment)==92*1024,"Unlimited budget");
-        Check(ContextPlanner.CalculateBudget(100*1024,new())==48*1024,"Default cap");
+        Check(new ModelProfile().AutomaticContext&&new ContextMemoryPolicy()==experiment,"Default automatic policy");
+        Check(ContextPlanner.CalculateBudget(100*1024,new())==92*1024,"Default budget");
+        Check(ContextPlanner.CalculateBudget(100*1024,legacyPolicy)==48*1024,"Configured cap");
         Check(ContextPlanner.CalculateBudget(4*1024,experiment)==0,"Reserve floor");
         var profile=new ModelProfile{AutomaticContext=true,MemoryPolicy=experiment};
         Check(profile.Copy().MemoryPolicy==experiment&&profile.SameLoadSettings(profile.Copy()),"Policy copy");

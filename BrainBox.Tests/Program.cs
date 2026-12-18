@@ -3,6 +3,7 @@ using LunaLocalLlm;
 
 var tests = new (string Name, Action Body)[]
 {
+    ("Memory read omits identical analysis only", MemoryReadDuplicateFields),
     ("Visible process schema and approval", VisibleProcessApproval),
     ("Process test report parsing", EfficiencyTestReports),
     ("Current task observation and test evidence", TaskObservation),
@@ -99,6 +100,31 @@ foreach(var test in tests)
 }
 Console.WriteLine($"{tests.Length-failed}/{tests.Length} tests passed");
 return failed==0?0:1;
+
+static void MemoryReadDuplicateFields()
+{
+    var plan=new ReflectivePlan {Modules=new MemoryModuleOptions()};
+    string Write(string json)
+    {
+        using var args=System.Text.Json.JsonDocument.Parse(json);
+        return plan.MemoryWrite(args.RootElement);
+    }
+    string Read(string json)
+    {
+        using var args=System.Text.Json.JsonDocument.Parse(json);
+        return plan.MemoryRead(args.RootElement);
+    }
+    Write("""{"section":"Project","id":"a","text":"Анализ"}""");
+    Write("""{"section":"Project","id":"a","field":"detailed_analysis","value":"Анализ"}""");
+    string before=plan.Plan;
+    string single=Read("""{"section":"Project","id":"a"}""");
+    True(single.Contains("Анализ")&&!single.Contains("detailed_analysis"),"duplicate analysis returned");
+    True(!Read("""{"section":"Project"}""").Contains("detailed_analysis"),"section duplicate returned");
+    True(!Read("{}").Contains("detailed_analysis"),"document duplicate returned");
+    Equal(before,plan.Plan);
+    Write("""{"section":"Project","id":"a","field":"detailed_analysis","value":"Другой анализ"}""");
+    True(Read("""{"section":"Project","id":"a"}""").Contains("Другой анализ"),"distinct analysis lost");
+}
 
 static string Display(string value)=>ResponseTextNormalizer.ForDisplay(value,new());
 static void VisibleProcessApproval()

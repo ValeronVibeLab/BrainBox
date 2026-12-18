@@ -13,12 +13,32 @@ public sealed class ReflectivePlan
         if(Modules?.WorkingMemory!=true)return "ERROR: working memory is disabled";
         string? section=args.TryGetProperty("section",out var sec)?sec.GetString():null;
         string? id=args.TryGetProperty("id",out var key)?key.GetString():null;
-        if(section==null)return Document?.ToJsonString(Relaxed)??"{}";
+        if(section==null)return EncodeRead(Document)??"{}";
         if(!Modules.Sections.GetValueOrDefault(section))return "ERROR: section is disabled";
         string storage=section.ToLowerInvariant().Replace(' ','_');
-        if(storage=="next_action")return Encode(Document?[storage]);
+        if(storage=="next_action")return EncodeRead(Document?[storage])??"null";
         if(Document?[storage] is not JsonArray entries)return "[]";
-        return id==null?entries.ToJsonString(Relaxed):Encode(entries.FirstOrDefault(e=>e?["id"]?.ToString()==id));
+        return EncodeRead(id==null?entries:entries.FirstOrDefault(e=>e?["id"]?.ToString()==id))??"null";
+    }
+    // Project only exact duplicate text fields out of tool responses. The stored
+    // document and its revision history remain unchanged.
+    static string? EncodeRead(JsonNode? node)
+    {
+        if(node==null)return null;
+        var copy=node.DeepClone();
+        void Compact(JsonNode? item)
+        {
+            if(item is JsonArray array){foreach(var child in array)Compact(child);return;}
+            if(item is not JsonObject obj)return;
+            if(obj["id"] is JsonValue && obj["description"] is JsonValue description &&
+                obj["detailed_analysis"] is JsonValue detail &&
+                description.TryGetValue<string>(out var text) &&
+                detail.TryGetValue<string>(out var analysis) && text==analysis)
+                obj.Remove("detailed_analysis");
+            foreach(var child in obj.ToArray())Compact(child.Value);
+        }
+        Compact(copy);
+        return copy.ToJsonString(Relaxed);
     }
     public string MemoryWrite(JsonElement args)
     {

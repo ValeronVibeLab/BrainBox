@@ -6,7 +6,7 @@ using MessageBox = System.Windows.MessageBox;
 
 namespace LunaLocalLlm;
 
-public sealed record AgentExecutionOptions(int MaxIterations=0,int MaxSeconds=1800,int PreparationTimeoutSeconds=30);
+public sealed record AgentExecutionOptions(int MaxIterations=0,int MaxSeconds=0,int PreparationTimeoutSeconds=30);
 
 public sealed class AgentExecutionWindow : Window
 {

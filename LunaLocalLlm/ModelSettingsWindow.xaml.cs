@@ -16,7 +16,7 @@ public partial class ModelSettingsWindow : Window
 
     public ModelSettingsWindow(string modelPath,ModelProfile profile,bool modelLoaded,ContextPlan? contextPlan=null)
     {
-        InitializeComponent();WindowPlacementSettings.AttachChromeMaximizeHook(this);WindowPlacementSettings.AttachAuxiliary(this,"model-settings");SourceInitialized+=(_,_)=>WindowPlacementSettings.FitWindowToMonitor(this,0.90,0.90);original=profile.Copy();this.modelLoaded=modelLoaded;this.contextPlan=contextPlan;ModelNameText.Text=Path.GetFileName(modelPath);ModelNameText.ToolTip=modelPath;ApplyLanguage();Fill(profile);
+        InitializeComponent();WindowPlacementSettings.AttachChromeMaximizeHook(this);WindowPlacementSettings.AttachAuxiliary(this,"model-settings");Width=Math.Max(Width,900);Height=Math.Max(Height,1000);SourceInitialized+=(_,_)=>WindowPlacementSettings.FitWindowToMonitor(this,0.96,0.96);original=profile.Copy();this.modelLoaded=modelLoaded;this.contextPlan=contextPlan;ModelNameText.Text=Path.GetFileName(modelPath);ModelNameText.ToolTip=modelPath;ApplyLanguage();Fill(profile);
     }
     void ApplyLanguage()
     {

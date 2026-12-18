@@ -8,7 +8,7 @@ public sealed class ModelProfile
 {
     public int ProfileVersion { get; set; }
     public bool AutomaticContext { get; set; }
-    public double Temperature { get; set; } = 0.7;
+    public double Temperature { get; set; } = 0.5;
     public double TopP { get; set; } = 0.95;
     public int TopK { get; set; } = 40;
     public double MinP { get; set; } = 0.05;

@@ -10,4 +10,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\LunaLocalLlm\Packaging
 
 The script reads the version from `LunaLocalLlm.csproj`, validates llama.cpp, VoiceRuntime, WhisperRuntime and required notices, and refuses an existing output path. The default output is `LunaLocalLlm/artifacts/BrainBox-Core-<version>-win-x64`. `-DependencyRoot` and `-OutputPath` allow an independent clone or a shorter output path. The source `bin` and `obj` directories may be absent before the build.
 
-The script publishes the .NET application, copies the verified runtime components, validates NumPy and Whisper, checks for private data and legacy Silero payloads, and writes `BUILD-INFO.txt`. A successful clean build is required before packaging.
+The script publishes the .NET application, copies the verified runtime components, validates NumPy and Whisper, checks for private data and legacy Silero payloads, and writes `BUILD-INFO.txt`. A successful clean build is required before packaging. The packaging script uses Windows `tar.exe` to handle long paths inside the Python runtime.

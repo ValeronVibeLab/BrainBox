@@ -12,8 +12,9 @@ $archive=[IO.Path]::GetFullPath($ArchivePath)
 if(Test-Path -LiteralPath $archive){throw 'Archive already exists; choose a new path.'}
 $parent=Split-Path $archive -Parent
 if(-not(Test-Path -LiteralPath $parent)){New-Item -ItemType Directory -Force -Path $parent | Out-Null}
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::CreateFromDirectory($build,$archive,[IO.Compression.CompressionLevel]::Optimal,$false)
+if(-not(Get-Command tar.exe -ErrorAction SilentlyContinue)){throw 'Windows tar.exe is required for long runtime paths.'}
+& tar.exe -a -c -f $archive -C $build .
+if($LASTEXITCODE -ne 0){throw "ZIP creation failed ($LASTEXITCODE): $archive"}
 $hash=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash *$([IO.Path]::GetFileName($archive))" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
 Write-Host "Package: $archive"

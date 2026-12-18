@@ -4,10 +4,22 @@ using System.Text.Json;
 
 namespace LunaLocalLlm;
 
+public sealed record ContextMemoryPolicy
+{
+    public int MaximumGiB { get; init; }=48;
+    public int ReserveGiB { get; init; }=16;
+    public int SafetyPercent { get; init; }=15;
+    public int AdditionalGiB { get; init; }=1;
+    public string? Validate()=>MaximumGiB is <0 or >1024 || ReserveGiB is <0 or >1024 ||
+        SafetyPercent is <0 or >1000 || AdditionalGiB is <0 or >1024
+        ?AppText.Pick("Недопустимые параметры бюджета RAM.","Invalid RAM budget settings."):null;
+}
+
 public sealed class ModelProfile
 {
     public int ProfileVersion { get; set; }
     public bool AutomaticContext { get; set; }
+    public ContextMemoryPolicy MemoryPolicy { get; set; }=new();
     public double Temperature { get; set; } = 0.5;
     public double TopP { get; set; } = 0.95;
     public int TopK { get; set; } = 40;
@@ -28,19 +40,21 @@ public sealed class ModelProfile
 
     public ModelProfile Copy() => new()
     {
-        ProfileVersion=ProfileVersion,AutomaticContext=AutomaticContext,Temperature=Temperature,TopP=TopP,TopK=TopK,MinP=MinP,RepeatPenalty=RepeatPenalty,
+        ProfileVersion=ProfileVersion,AutomaticContext=AutomaticContext,MemoryPolicy=(MemoryPolicy??new()) with{},Temperature=Temperature,TopP=TopP,TopK=TopK,MinP=MinP,RepeatPenalty=RepeatPenalty,
         FrequencyPenalty=FrequencyPenalty,PresencePenalty=PresencePenalty,Seed=Seed,MaxTokens=MaxTokens,
         StopSequences=[..StopSequences],ContextSize=ContextSize,Threads=Threads,PromptThreads=PromptThreads,
         BatchSize=BatchSize,MicroBatchSize=MicroBatchSize,LoadMode=LoadMode,ThinkingEnabled=ThinkingEnabled
     };
 
     public bool SameLoadSettings(ModelProfile other) =>
-        AutomaticContext==other.AutomaticContext&&ContextSize==other.ContextSize&&Threads==other.Threads&&PromptThreads==other.PromptThreads&&
+        AutomaticContext==other.AutomaticContext&&(!AutomaticContext||(MemoryPolicy??new())==(other.MemoryPolicy??new()))&&ContextSize==other.ContextSize&&Threads==other.Threads&&PromptThreads==other.PromptThreads&&
         BatchSize==other.BatchSize&&MicroBatchSize==other.MicroBatchSize&&
         string.Equals(LoadMode,other.LoadMode,StringComparison.OrdinalIgnoreCase);
 
     public string? Validate()
     {
+        MemoryPolicy??=new();
+        if(MemoryPolicy.Validate() is { } policyError)return policyError;
         if(Temperature is <0 or >2)return AppText.Pick("Temperature должна быть от 0 до 2.","Temperature must be between 0 and 2.");
         if(TopP is <0 or >1)return AppText.Pick("Top P должен быть от 0 до 1.","Top P must be between 0 and 1.");
         if(TopK is <0 or >1000)return AppText.Pick("Top K должен быть от 0 до 1000.","Top K must be between 0 and 1000.");

@@ -464,6 +464,7 @@ if(!MicrosoftRuntimeRequirement.IsCompatibleInstalledRuntime())BrainBoxDialog.Sh
             var runtimeProfile=profile.Copy();runtimeProfile.ContextSize=plan.ContextSize;
             contextPlans[Path.GetFullPath(model)]=plan;
             AudioDiagnostics.Log($"context plan: model={Path.GetFileName(model)}, selected={plan.ContextSize}, maximum={plan.ModelMaximum}, file_bytes={plan.FileBytes}, shards={plan.ShardCount}, estimator={plan.ModelMiB}+{plan.ContextMiB}+{plan.ComputeMiB} MiB, reserve={plan.ReserveMiB}, required={plan.RequiredMiB} MiB, budget={plan.BudgetMiB} MiB, available={plan.AvailableMiB} MiB, manual_override={!plan.FitsBudget}");
+            AudioDiagnostics.Log($"context selection: reason={plan.Selection}, max_gib={plan.Policy.MaximumGiB}, reserve_gib={plan.Policy.ReserveGiB}, safety_percent={plan.Policy.SafetyPercent}, additional_gib={plan.Policy.AdditionalGiB}");
             await server.StartAsync(model,runtimeProfile);
             selectedModelPath=model;loadedModelPath=model;UpdateModelSelectionPanel();SetLoadedModel(model);
             ModelSelectionPanel.ToolTip=model+"\n"+plan.Describe();

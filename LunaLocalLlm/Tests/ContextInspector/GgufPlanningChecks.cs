@@ -29,6 +29,16 @@ internal static class GgufPlanningChecks
         Check(plan.FileBytes==split.TotalBytes&&plan.WeightMiB>=plan.FileMiB&&plan.ContextSize==16000&&plan.FitsBudget,"Plan accounting");
         var large=ContextPlanner.BuildPlan(split with{TotalBytes=45L*1024*1024*1024},16000,100,453,332,70000);
         Check(!large.FitsBudget&&large.BudgetMiB==ContextPlanner.AbsoluteBudgetMiB&&large.ReserveMiB>0,"Over budget");
+        var experiment=new ContextMemoryPolicy{MaximumGiB=0,ReserveGiB=8,SafetyPercent=5,AdditionalGiB=1};
+        var custom=ContextPlanner.BuildPlan(split,16000,100,100,10,20000,experiment);
+        Check(custom.BudgetMiB==20000-8192&&custom.RequiredMiB==1245&&custom.Policy==experiment,"Custom memory policy");
+        Check(ContextPlanner.CalculateBudget(100*1024,experiment)==92*1024,"Unlimited budget");
+        Check(ContextPlanner.CalculateBudget(100*1024,new())==48*1024,"Default cap");
+        Check(ContextPlanner.CalculateBudget(4*1024,experiment)==0,"Reserve floor");
+        var profile=new ModelProfile{AutomaticContext=true,MemoryPolicy=experiment};
+        Check(profile.Copy().MemoryPolicy==experiment&&profile.SameLoadSettings(profile.Copy()),"Policy copy");
+        var changed=profile.Copy();changed.MemoryPolicy=changed.MemoryPolicy with{ReserveGiB=9};
+        Check(!profile.SameLoadSettings(changed)&&new ContextMemoryPolicy{SafetyPercent=-1}.Validate()!=null,"Policy validation");
         File.Delete(Part(2));bool rejected=false;
         try{GgufModelFiles.Resolve(Part(1));}catch(FileNotFoundException){rejected=true;}
         Check(rejected,"Missing shard accepted");

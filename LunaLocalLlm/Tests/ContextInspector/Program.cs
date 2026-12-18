@@ -3,6 +3,12 @@ using System.Text;
 using System.Text.Json;
 using LunaLocalLlm;
 
+if(Environment.GetEnvironmentVariable("BRAINBOX_CONTEXT_REAL_TEST")=="1")
+{
+    await ContextPolicyRealCheck.Run();
+    return;
+}
+
 if(Environment.GetEnvironmentVariable("BRAINBOX_DIALOGUE_RESUME_ROOT") is { } resumeRoot)
 {
     await DialogueRealCheck.Resume(resumeRoot);

@@ -16,7 +16,14 @@ public partial class ModelSettingsWindow : Window
 
     public ModelSettingsWindow(string modelPath,ModelProfile profile,bool modelLoaded,ContextPlan? contextPlan=null)
     {
-        InitializeComponent();WindowPlacementSettings.AttachChromeMaximizeHook(this);WindowPlacementSettings.AttachAuxiliary(this,"model-settings");Width=Math.Max(Width,900);Height=Math.Max(Height,1000);SourceInitialized+=(_,_)=>WindowPlacementSettings.FitWindowToMonitor(this,0.96,0.96);original=profile.Copy();this.modelLoaded=modelLoaded;this.contextPlan=contextPlan;ModelNameText.Text=Path.GetFileName(modelPath);ModelNameText.ToolTip=modelPath;ApplyLanguage();Fill(profile);
+        InitializeComponent();
+        string iconPath=Path.Combine(AppContext.BaseDirectory,"Assets","BrainBoxIcon.ico");
+        if(File.Exists(iconPath))
+        {
+            using var icon=File.OpenRead(iconPath);
+            Icon=System.Windows.Media.Imaging.BitmapFrame.Create(icon,System.Windows.Media.Imaging.BitmapCreateOptions.None,System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+        }
+        WindowPlacementSettings.AttachChromeMaximizeHook(this);WindowPlacementSettings.AttachAuxiliary(this,"model-settings");Width=Math.Max(Width,900);Height=Math.Max(Height,1000);SourceInitialized+=(_,_)=>WindowPlacementSettings.FitWindowToMonitor(this,0.96,0.96);original=profile.Copy();this.modelLoaded=modelLoaded;this.contextPlan=contextPlan;ModelNameText.Text=Path.GetFileName(modelPath);ModelNameText.ToolTip=modelPath;ApplyLanguage();Fill(profile);
     }
     void ApplyLanguage()
     {
@@ -41,10 +48,16 @@ public partial class ModelSettingsWindow : Window
         ContextAutoItem.Content=AppText.Pick("Автоматически (рекомендуется)","Automatic (recommended)");
         ContextManualItem.Content=AppText.Pick("Вручную","Manual");
         ContextSizeLabelText.Text=AppText.Pick("Размер контекста","Context size");
+        MemoryPolicyPanel.Header=AppText.Pick("Расширенные настройки автоматического контекста","Advanced automatic context settings");
+        MemoryMaximumLabel.Text=AppText.Pick("Максимальный бюджет RAM, ГиБ","Maximum RAM budget, GiB");
+        MemoryMaximumHint.Text=AppText.Pick("0 — без фиксированного ограничения.","0 means no fixed cap.");
+        MemoryReserveLabel.Text=AppText.Pick("Резерв свободной RAM, ГиБ","Free RAM reserve, GiB");
+        MemorySafetyLabel.Text=AppText.Pick("Страховочный коэффициент, %","Safety margin, %");
+        MemoryAdditionalLabel.Text=AppText.Pick("Дополнительный резерв, ГиБ","Additional reserve, GiB");
         AutomaticContextText.Text=AppText.Pick("Автоматический контекст будет рассчитан при загрузке.","Automatic context will be calculated on load.");
         ModelContextLimitText.Text=AppText.Pick("Предел модели: определяется из GGUF","Model limit: detected from GGUF");
         ContextMemoryText.Text=AppText.Pick("Расчётная память: определяется при загрузке","Estimated memory: calculated on load");
-        HistoryTrimNoteText.Text=AppText.Pick("История сокращается по фактическому числу токенов: сохраняются системная инструкция и самые новые сообщения, которые помещаются в контекст. Искусственного лимита сообщений нет.","History is trimmed by actual token count: system instructions and the newest messages that fit in context are kept. There is no artificial message limit.");
+        HistoryTrimNoteText.Text=AppText.Pick("Full History сохраняет рабочую историю без сокращения. При заполнении контекста выполнение приостанавливается.","Full History retains working history. Execution pauses when the context is full.");
         PerfCaptionText.Text=AppText.Pick("Производительность — требует перезагрузки модели","Performance — requires model reload");
         ThreadsLabelText.Text=AppText.Pick("Потоки CPU","CPU threads");
         ThreadsHintText.Text=AppText.Pick("0 — автоматический выбор llama.cpp.","0 — automatic selection by llama.cpp.");
@@ -75,6 +88,11 @@ public partial class ModelSettingsWindow : Window
         RepeatPenaltyBox.Text=Number(p.RepeatPenalty);FrequencyPenaltyBox.Text=Number(p.FrequencyPenalty);PresencePenaltyBox.Text=Number(p.PresencePenalty);
         SeedBox.Text=p.Seed.ToString();MaxTokensBox.Text=p.MaxTokens.ToString();StopSequencesBox.Text=string.Join(Environment.NewLine,p.StopSequences);
         ContextSizeBox.Text=p.ContextSize.ToString();ThreadsBox.Text=p.Threads.ToString();PromptThreadsBox.Text=p.PromptThreads.ToString();
+        var policy=p.MemoryPolicy??new();
+        MemoryMaximumBox.Text=policy.MaximumGiB.ToString(CultureInfo.InvariantCulture);
+        MemoryReserveBox.Text=policy.ReserveGiB.ToString(CultureInfo.InvariantCulture);
+        MemorySafetyBox.Text=policy.SafetyPercent.ToString(CultureInfo.InvariantCulture);
+        MemoryAdditionalBox.Text=policy.AdditionalGiB.ToString(CultureInfo.InvariantCulture);
         ContextModeBox.SelectedIndex=p.AutomaticContext?0:1;UpdateContextMode();
         if(contextPlan!=null){var tok=AppText.Pick("токенов","tokens");var gb=AppText.Pick("ГБ","GB");AutomaticContextText.Text=AppText.Pick($"Контекст: автоматически, {contextPlan.ContextSize:N0} {tok}",$"Context: automatic, {contextPlan.ContextSize:N0} {tok}");ModelContextLimitText.Text=AppText.Pick($"Предел модели: {contextPlan.ModelMaximum:N0} {tok}",$"Model limit: {contextPlan.ModelMaximum:N0} {tok}");ContextMemoryText.Text=contextPlan.Describe();}
         BatchSizeBox.Text=p.BatchSize.ToString();MicroBatchSizeBox.Text=p.MicroBatchSize.ToString();
@@ -87,6 +105,8 @@ public partial class ModelSettingsWindow : Window
         try
         {
             var p=new ModelProfile{ProfileVersion=2,AutomaticContext=ContextModeBox.SelectedIndex==0,Temperature=Double(TemperatureBox,"Temperature"),TopP=Double(TopPBox,"Top P"),TopK=Int(TopKBox,"Top K"),MinP=Double(MinPBox,"Min P"),RepeatPenalty=Double(RepeatPenaltyBox,"Repeat Penalty"),FrequencyPenalty=Double(FrequencyPenaltyBox,"Frequency Penalty"),PresencePenalty=Double(PresencePenaltyBox,"Presence Penalty"),Seed=Int(SeedBox,"Seed"),MaxTokens=Int(MaxTokensBox,AppText.Pick("Максимум токенов","Max tokens")),StopSequences=StopSequencesBox.Text.Split(['\r','\n'],StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries).Distinct().ToList(),ContextSize=Int(ContextSizeBox,AppText.Pick("Размер контекста","Context size")),Threads=Int(ThreadsBox,AppText.Pick("Потоки CPU","CPU threads")),PromptThreads=Int(PromptThreadsBox,AppText.Pick("Потоки промпта","Prompt threads")),BatchSize=Int(BatchSizeBox,"Batch"),MicroBatchSize=Int(MicroBatchSizeBox,"Microbatch"),LoadMode=((ComboBoxItem)LoadModeBox.SelectedItem).Tag?.ToString()??"auto",ThinkingEnabled=original.ThinkingEnabled};
+            p.MemoryPolicy=new(){MaximumGiB=Int(MemoryMaximumBox,MemoryMaximumLabel.Text),ReserveGiB=Int(MemoryReserveBox,MemoryReserveLabel.Text),
+                SafetyPercent=Int(MemorySafetyBox,MemorySafetyLabel.Text),AdditionalGiB=Int(MemoryAdditionalBox,MemoryAdditionalLabel.Text)};
             var error=p.Validate();if(error!=null){ErrorText.Text=error;return;}Result=p;ReloadWarningText.Visibility=modelLoaded&&!p.SameLoadSettings(original)?Visibility.Visible:Visibility.Collapsed;DialogResult=true;
         }
         catch(FormatException ex){ErrorText.Text=ex.Message;}
@@ -94,7 +114,7 @@ public partial class ModelSettingsWindow : Window
 
     void Defaults_Click(object sender,RoutedEventArgs e)=>Fill(new());
     void ContextMode_Changed(object sender,SelectionChangedEventArgs e)=>UpdateContextMode();
-    void UpdateContextMode(){if(ContextSizeBox==null||ContextModeBox==null)return;var automatic=ContextModeBox.SelectedIndex==0;ContextSizeBox.IsEnabled=!automatic;ContextSizeHint.Text=automatic?AppText.Pick("Рассчитывается перед загрузкой по GGUF и доступной RAM.","Calculated before loading from GGUF and available RAM."):AppText.Pick("Индивидуальное ручное значение для этой модели.","Custom manual value for this model.");}
+    void UpdateContextMode(){if(ContextSizeBox==null||ContextModeBox==null)return;var automatic=ContextModeBox.SelectedIndex==0;ContextSizeBox.IsEnabled=!automatic;if(MemoryPolicyPanel!=null)MemoryPolicyPanel.Visibility=automatic?Visibility.Visible:Visibility.Collapsed;ContextSizeHint.Text=automatic?AppText.Pick("Рассчитывается перед загрузкой по GGUF и доступной RAM.","Calculated before loading from GGUF and available RAM."):AppText.Pick("Индивидуальное ручное значение для этой модели.","Custom manual value for this model.");}
     void Cancel_Click(object sender,RoutedEventArgs e){DialogResult=false;}
     void Title_MouseLeftButtonDown(object sender,MouseButtonEventArgs e){if(e.ButtonState==MouseButtonState.Pressed)DragMove();}
     static string Number(double value)=>value.ToString("0.###",CultureInfo.InvariantCulture);

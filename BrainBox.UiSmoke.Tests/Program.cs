@@ -10,6 +10,7 @@ internal static class Program
     static void Main()
     {
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        app.Resources["BrainBoxFont"]=new System.Windows.Media.FontFamily("Segoe UI");
         var type=typeof(LaboratoryAgent).Assembly.GetType("LunaLocalLlm.ContextSettingsWindow",true)!;
         foreach(var inspect in new[]{true,false})
         {
@@ -27,6 +28,15 @@ internal static class Program
             Check(window.WindowStyle==WindowStyle.None,"Auxiliary window theme: "+window.Title);
             window.Close();
         }
+        var modelSettings=new ModelSettingsWindow("test.gguf",new ModelProfile{
+            AutomaticContext=true,MemoryPolicy=new(){MaximumGiB=0,ReserveGiB=8,SafetyPercent=5,AdditionalGiB=1}},false);
+        Check(((TextBox)modelSettings.FindName("MemoryMaximumBox")).Text=="0","Maximum RAM policy");
+        Check(((TextBox)modelSettings.FindName("MemoryReserveBox")).Text=="8","RAM reserve policy");
+        Check(((TextBox)modelSettings.FindName("MemorySafetyBox")).Text=="5","Safety policy");
+        Check(((TextBox)modelSettings.FindName("MemoryAdditionalBox")).Text=="1","Additional reserve policy");
+        ((ComboBox)modelSettings.FindName("ContextModeBox")).SelectedIndex=1;
+        Check(((Expander)modelSettings.FindName("MemoryPolicyPanel")).Visibility==Visibility.Collapsed,"Manual mode policy visibility");
+        modelSettings.Close();
         Console.WriteLine("PASS: current context settings, folder action and agent limits window constructed on STA.");
         app.Shutdown();
     }

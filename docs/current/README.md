@@ -1,0 +1,15 @@
+# BrainBox Core 0.4.2-beta
+
+BrainBox is a Windows WPF application for local GGUF models and optional OpenAI-compatible API endpoints. Development mode exposes 26 tools. The modular agent uses Full History, Context Inspector and independently configurable analysis, recovery and evidence modules. New installations keep full system access off. Models and workspaces are chosen by the user.
+
+This directory is the current development documentation. Historical reports and older voice documentation retain their original release context; they do not define current defaults.
+
+- [Architecture](ARCHITECTURE.md)
+- [Build](BUILD.md)
+- [Tests](TESTING.md)
+- [Release preparation](RELEASE.md)
+- [Dependencies](DEPENDENCIES.md)
+- [Changes](CHANGES.md)
+- [Research](RESEARCH.md)
+
+The published 0.4.2-beta archive and the running installation are outside this source tree. No publication is performed by these instructions.

@@ -1,6 +1,6 @@
 param(
-    [string]$DependencyRoot = (Join-Path $PSScriptRoot '..\..\..\..\Dependencies\BrainBox-0.4.2-beta'),
-    [string]$OutputPath = (Join-Path $PSScriptRoot '..\artifacts\BrainBox-Core-0.4.2-beta-win-x64'),
+    [string]$DependencyRoot = (Join-Path $PSScriptRoot '..\..\..\..\Dependencies\BrainBox'),
+    [string]$OutputPath,
     [string]$LlamaRuntimeSource,
     [string]$VoiceRuntimeSource,
     [string]$WhisperRuntimeSource
@@ -21,6 +21,11 @@ function Copy-RuntimeDirectory([string]$Source,[string]$Destination){
     if($LASTEXITCODE -ge 8){throw "Runtime copy failed ($LASTEXITCODE): $Source"}
 }
 $projectRoot=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+[xml]$projectXml=Get-Content -LiteralPath (Join-Path $projectRoot 'LunaLocalLlm.csproj')
+$version=[string]$projectXml.Project.PropertyGroup.Version | Select-Object -First 1
+if([string]::IsNullOrWhiteSpace($version)){throw 'Project version is missing.'}
+$version=$version.Trim()
+if(-not $OutputPath){$OutputPath=Join-Path $projectRoot "artifacts\BrainBox-Core-$version-win-x64"}
 if(-not $LlamaRuntimeSource){$LlamaRuntimeSource=Join-Path $DependencyRoot 'llama'}
 if(-not $VoiceRuntimeSource){$VoiceRuntimeSource=Join-Path $DependencyRoot 'VoiceRuntime'}
 if(-not $WhisperRuntimeSource){$WhisperRuntimeSource=Join-Path $DependencyRoot 'WhisperRuntime'}
@@ -64,7 +69,7 @@ if(-not(Test-Path -LiteralPath $outputParent -PathType Container)){New-Item -Ite
 $previousLlamaRuntime=$env:BRAINBOX_LLAMA_RUNTIME_DIR
 try {
     $env:BRAINBOX_LLAMA_RUNTIME_DIR=$LlamaRuntimeSource
-    dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false -p:Version=0.4.2-beta -p:DebugType=None -p:ExcludeVoiceRuntime=true -p:ExcludeWhisperRuntime=true -p:ExcludeLlamaRuntime=true -o $OutputPath
+    dotnet publish (Join-Path $projectRoot 'LunaLocalLlm.csproj') -c Release -r win-x64 --self-contained true -p:CoreBuild=true -p:PublishSingleFile=false "-p:Version=$version" -p:DebugType=None -p:ExcludeVoiceRuntime=true -p:ExcludeWhisperRuntime=true -p:ExcludeLlamaRuntime=true -o $OutputPath
 } finally {
     $env:BRAINBOX_LLAMA_RUNTIME_DIR=$previousLlamaRuntime
 }
@@ -97,6 +102,7 @@ foreach($file in @(@{Source='LICENSE.txt';Target='dotnet-LICENSE.txt'},@{Source=
     Copy-Item -LiteralPath $source -Destination (Join-Path $licenses $file.Target) -Force
 }
 Copy-Item (Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.md') (Join-Path $OutputPath 'THIRD_PARTY_NOTICES.md')
+Copy-Item (Join-Path $PSScriptRoot 'THIRD_PARTY_SOURCES.md') (Join-Path $OutputPath 'THIRD_PARTY_SOURCES.md')
 Copy-Item (Join-Path $PSScriptRoot 'MODEL_CARD.md') (Join-Path $OutputPath 'MODEL_CARD.md')
 foreach($pattern in '*.gguf','*.log','*.jsonl','*.pdb','app-settings.json','tts-settings.json','chats.json','operations.jsonl','model-profiles.json'){
     $bad=Get-ChildItem -LiteralPath $OutputPath -Recurse -File -Filter $pattern
@@ -106,7 +112,7 @@ if(Test-Path -LiteralPath (Join-Path $OutputPath 'prerequisites\VC_redist.x64.ex
 foreach($pattern in 'TtsRuntime','torch','torchgen'){
     if(Get-ChildItem -LiteralPath $OutputPath -Recurse -Directory -Filter $pattern){throw "Unwanted legacy runtime: $pattern"}
 }
-Write-Host "BrainBox Core 0.4.2-beta ready: $OutputPath"
+Write-Host "BrainBox Core $version ready: $OutputPath"
 $gitRoot=(& git -C $projectRoot rev-parse --show-toplevel 2>$null)
 if($LASTEXITCODE -eq 0 -and $gitRoot){
     $commit=(& git -C $gitRoot rev-parse HEAD).Trim()

@@ -1,3 +1,4 @@
+; Исторический установщик раннего Core. Текущий маршрут собирает portable ZIP через Package-BrainBoxCore.ps1.
 ; Compile with Inno Setup 6 after running Build-BrainBoxCore.ps1.
 #define SourceDir "..\artifacts\BrainBox-Core-win-x64"
 [Setup]

@@ -1,5 +1,7 @@
 # BrainBox Core
 
+> Историческая инструкция раннего Core. Актуальные сведения о 0.4.2-beta находятся в `../../docs/current/README.md`.
+
 BrainBox Core — автономная Windows-редакция BrainBox для локальных GGUF-моделей.
 Она включает WPF-приложение, self-contained .NET runtime и llama.cpp, но не
 содержит модели, пользовательские данные, журналы, Silero TTS или Whisper.

@@ -784,7 +784,7 @@ public sealed class LaboratoryAgent
             if(max<256){Trace("agent_completion",step,turnId,"laboratory_agent","ContextLimit");throw new LaboratoryGenerationLimitException("Контекст заполнен. Увеличьте контекст или начните новое задание.");}
             var composition=new{system_json_chars=JsonSerializer.Serialize(turnContext.Where(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString()=="system")).Length,tool_schema_json_chars=JsonSerializer.Serialize(tools).Length,tool_result_json_chars=JsonSerializer.Serialize(turnContext.Where(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString()=="tool")).Length,other_messages_json_chars=JsonSerializer.Serialize(turnContext.Where(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString() is not ("system" or "tool"))).Length,precision="serialized characters, not tokens"};
             Trace("context_composition",step,turnId,"laboratory_agent","Measured",parameters:JsonSerializer.Serialize(composition));
-            Trace("model_request",step,turnId,"llama-server","Sent",maxTokens:max,contextMessageCount:turnContext.Length,toolDefinitionCount:tools.Length);
+            Trace("model_request",step,turnId,server.ProviderName,"Sent",maxTokens:max,contextMessageCount:turnContext.Length,toolDefinitionCount:tools.Length);
             archive.Record("agent-request",new{messages=turnContext,tools,max});
             var snapshot=inspect?new ContextSnapshot(inspectionSession,requestId,turnId,step,lineage.Capture(turnContext),new{context_mode="FullHistory",context_size=server.ContextSize,max_generation_tokens=max,message_count=turnContext.Length,tool_count=tools.Length,work_iterations=workIterations,memory_read=canRead,memory_write=Modules.MemoryWrite.ToString(),write_authorized=canWrite,composition}):null;
             StatusChanged?.Invoke(this,ThinkingStatus);
@@ -805,7 +805,7 @@ public sealed class LaboratoryAgent
                     archive.Record("tool-recovery",new{reason=e.FinishReason,e.ToolName,retryBudget});
                     var retrySnapshot=inspect?new ContextSnapshot(inspectionSession,requestId,Guid.NewGuid(),step,new{messages=retry},new{phase="tool-recovery"}):null;
                     response=await server.ToolChatAsync(retry,tools,false,token,retryBudget,retrySnapshot);
-                    Trace("tool_recovery",step,turnId,"llama-server","Retried",promptTokens:response.PromptTokens,completionTokens:response.CompletionTokens,durationMilliseconds:clockWork.ElapsedMilliseconds);
+                    Trace("tool_recovery",step,turnId,server.ProviderName,"Retried",promptTokens:response.PromptTokens,completionTokens:response.CompletionTokens,durationMilliseconds:clockWork.ElapsedMilliseconds);
                 }
                 if(LaboratoryToolRecovery.ShouldRetry(Modules.ToolRecovery,response.FinishReason,response.ToolCalls.Count,LaboratoryToolRecovery.HasMarker(response.Content),recoveryUsed,token.IsCancellationRequested,max))
                 {
@@ -816,15 +816,15 @@ public sealed class LaboratoryAgent
                     archive.Record("tool-recovery",new{reason=response.FinishReason,retryBudget});
                     var retrySnapshot=inspect?new ContextSnapshot(inspectionSession,requestId,Guid.NewGuid(),step,new{messages=retry},new{phase="tool-recovery"}):null;
                     response=await server.ToolChatAsync(retry,tools,false,token,retryBudget,retrySnapshot);
-                    Trace("tool_recovery",step,turnId,"llama-server","Retried",promptTokens:response.PromptTokens,completionTokens:response.CompletionTokens,durationMilliseconds:clockWork.ElapsedMilliseconds);
+                    Trace("tool_recovery",step,turnId,server.ProviderName,"Retried",promptTokens:response.PromptTokens,completionTokens:response.CompletionTokens,durationMilliseconds:clockWork.ElapsedMilliseconds);
                 }
             }
-            catch(Exception e){Trace("model_response",step,turnId,"llama-server","Failed",result:e.Message,exceptionType:e.GetType().FullName,diagnosticDetail:e.ToString(),isError:true);throw;}
+            catch(Exception e){Trace("model_response",step,turnId,server.ProviderName,"Failed",result:e.Message,exceptionType:e.GetType().FullName,diagnosticDetail:e.ToString(),isError:true);throw;}
             LastUsage=LastUsage.Add(response.PromptTokens,response.CompletionTokens,clockWork.Elapsed.TotalSeconds);
             var resources=AgentResourceSample.Difference(resourceBefore,server.ResourceSample());
             if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"resources-{step:D5}.json"),resources);
-            Trace("resource_sample",step,turnId,"llama-server","Measured",parameters:JsonSerializer.Serialize(resources),metricAvailability:"Boundary samples; null means unavailable. Process I/O includes cached transfers.");
-            Trace("model_response",step,turnId,"llama-server","Received",result:response.Content,maxTokens:max,promptTokens:response.PromptTokens,completionTokens:response.CompletionTokens,toolCallCount:response.ToolCalls.Count,finishReason:response.FinishReason,durationMilliseconds:clockWork.ElapsedMilliseconds);
+            Trace("resource_sample",step,turnId,server.ProviderName,"Measured",parameters:JsonSerializer.Serialize(resources),metricAvailability:"Boundary samples; null means unavailable. Process I/O includes cached transfers.");
+            Trace("model_response",step,turnId,server.ProviderName,"Received",result:response.Content,maxTokens:max,promptTokens:response.PromptTokens,completionTokens:response.CompletionTokens,toolCallCount:response.ToolCalls.Count,finishReason:response.FinishReason,durationMilliseconds:clockWork.ElapsedMilliseconds);
             archive.Record("agent-response",response);
             if(supplements?.HasPending==true)continue;
             if(response.FinishReason=="length")throw new LaboratoryGenerationLimitException("Модель достигла лимита выходных токенов. Неполные вызовы не выполнены.");

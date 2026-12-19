@@ -129,7 +129,7 @@ public partial class LaboratoryPanel
     }
     void FooterChanged(object sender,SizeChangedEventArgs e)
     {
-        AgentModeCaption.Visibility=e.NewSize.Width>=560?Visibility.Visible:Visibility.Collapsed;
+        AgentModeCaptionFrame.Visibility=e.NewSize.Width>=600?Visibility.Visible:Visibility.Collapsed;
     }
     void ClockTickCore(TaskMetrics m)
     {

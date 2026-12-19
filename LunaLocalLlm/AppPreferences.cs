@@ -8,6 +8,7 @@ public sealed class AppPreferences
 {
     public string ModelSource { get; set; } = ModelSourceKind.LocalGguf;
     public string OpenAiModelId { get; set; } = "";
+    public Dictionary<string,string> OpenAiReasoningEfforts { get; set; } = new();
     public bool StartupContextInspector {get;set;}=true;
     public string? LastModelPath { get; set; }
     public bool HistoryEnabled { get; set; } = true;

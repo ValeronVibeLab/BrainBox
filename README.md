@@ -1,4 +1,4 @@
-# BrainBox Core 0.5.0-beta — Public
+# BrainBox Core 0.5.1-beta — Public
 
 ## Русский
 
@@ -28,3 +28,9 @@ See README.txt in the binary package for details. Models are supplied separately
 Build with .NET SDK 10.0.401. Obtain the pinned runtime using [Dependencies](DEPENDENCIES.md), then run the PowerShell commands above.
 
 See LICENSE and THIRD_PARTY_NOTICES.md for licensing. User data is stored locally. Keep models and profiles outside the source tree.
+## MUTAGEN 0.5.1
+
+Русский: исправлены запросы OpenAI API для моделей без поддержки reasoning_effort и обозначения облачных событий. Добавлен выбор глубины рассуждений для поддерживаемых моделей. Уточнено оформление облачной модели, панели чатов, перехода вниз и информационного блока разработки.
+
+English: fixed OpenAI API requests for models without reasoning_effort support and corrected cloud event labels. Supported models offer reasoning effort selection. Refined the cloud model field, chat sidebar, jump-to-bottom button and development status panel.
+

@@ -12,11 +12,11 @@ namespace LunaLocalLlm;
 
 public partial class MainWindow
 {
-    bool compact, powerBusy, reflow, showRail, showCopy, measured;
+    bool compact, powerBusy, reflow, showCopy, measured;
     static Visibility ShowIf(bool value)=>value?Visibility.Visible:Visibility.Collapsed;
     void LocalizeWorkspace()
     {
-        CompactChats.Content=RailMenu.Content=Pick("Чаты","Chats");
+
         More.Content=Pick("Ещё","More");
         CompactMode.Content=Pick("Режим разработки","Dev mode");
         ChatPage.Header=Pick("Переписка","Chat");
@@ -66,7 +66,7 @@ public partial class MainWindow
             ChatContentColumn.Width=new GridLength(compact?1:left,GridUnitType.Star);
             LaboratoryContentColumn.Width=compact?new GridLength(0):new GridLength(usable-left,GridUnitType.Star);
             Grip.Visibility=Utilities.Visibility=ShowIf(!compact);
-            CompactChats.Visibility=More.Visibility=CompactNav.Visibility=ShowIf(compact);
+            More.Visibility=CompactNav.Visibility=ShowIf(compact);
             Grid.SetColumn(EmbeddedLaboratory,compact?0:2);
             Grid.SetRow(EmbeddedLaboratory,compact?2:0);
             Grid.SetRowSpan(EmbeddedLaboratory,compact?1:4);
@@ -74,13 +74,14 @@ public partial class MainWindow
             EmbeddedLaboratory.Visibility=ShowIf(!compact||task);
             EmbeddedLaboratory.SetCompact(compact);
             ChatRowGrid.Visibility=ShowIf(!task);
-            showRail=!compact&&left>=UiLayout.RailThreshold+(measured&&!showRail?8:0);
             showCopy=left>=UiLayout.CopyThreshold+(measured&&!showCopy?8:0);
             measured=true;
             ChatSidebar.Width=UiLayout.ChatRailWidth;
             if(EmbeddedLaboratory.Raw.IsVisible&&compact&&!task)EmbeddedLaboratory.CloseEvents();
-            ChatSidebar.Visibility=ChatSidebarToggle.Visibility=ShowIf(showRail&&windowPlacement.SidebarVisible);
-            RailMenu.Visibility=ShowIf(ChatSidebar.Visibility!=Visibility.Visible);
+            ChatSidebar.Visibility=ShowIf(windowPlacement.SidebarVisible);
+            ChatSidebarToggle.Visibility=Visibility.Visible;
+            ChatSidebarToggle.Content=windowPlacement.SidebarVisible?"‹":"›";
+            ChatSidebarToggle.ToolTip=windowPlacement.SidebarVisible?Pick("Скрыть список чатов","Hide chat list"):Pick("Показать список чатов","Show chat list");
             CopyChatButton.Visibility=ShowIf(showCopy);
             RefreshAccess();
             UpdateStop();
@@ -128,19 +129,34 @@ public partial class MainWindow
     }
     void ChatSidebarToggle_Click(object sender,RoutedEventArgs e)
     {
-        if(showRail){windowPlacement.SidebarVisible=!windowPlacement.SidebarVisible;UpdateWorkspace();return;}
-        var menu=new ContextMenu();
-        foreach(var b in new[]{NewChatButton,CopyChatButton})Link(menu,b);
-        Add(menu,Pick("Переименовать","Rename"),()=>RenameChat_Click(this,e),ChatList.IsEnabled);
-        Add(menu,Pick("Удалить","Delete"),()=>DeleteChat_Click(this,e),ChatList.IsEnabled);
-        Add(menu,Pick("Инструкции чата","Chat instructions"),()=>ChatInstructions_Click(this,e),NewChatButton.IsEnabled);
-        foreach(var chat in ChatList.Items.Cast<ChatSession>())
-            Add(menu,chat.Title,()=>{if(NewChatButton.IsEnabled)ChatList.SelectedItem=chat;},NewChatButton.IsEnabled);
-        Open((Button)sender,menu);
+        windowPlacement.SidebarVisible=!windowPlacement.SidebarVisible;
+        UpdateWorkspace();
     }
     void ModelInfo(object sender,MouseButtonEventArgs e)
     {
-        if(loadedModelPath==null||IsOpenAiSource())return;
+        if(loadedModelPath==null)return;
+        if(IsOpenAiSource())
+        {
+            var model=SelectedOpenAiModel();
+            if(!OpenAiApiEngine.SupportsReasoningEffort(model)||gen!=null||VoiceConversation||powerBusy)return;
+            var cloudMenu=new ContextMenu();
+            var heading=new MenuItem{Header=Pick("Глубина рассуждений","Reasoning effort")};
+            foreach(var effort in new string?[]{null,"low","medium","high"})
+            {
+                var option=new MenuItem{Header=effort??Pick("По умолчанию","Default"),IsCheckable=true,IsChecked=server.CloudReasoningEffort==effort};
+                option.Click+=(_,_)=>{
+                    if(gen!=null||VoiceConversation||powerBusy||SelectedOpenAiModel()!=model)return;
+                    server.SetCloudReasoningEffort(effort);
+                    appPreferences.OpenAiReasoningEfforts??=new();
+                    if(effort==null)appPreferences.OpenAiReasoningEfforts.Remove(model);
+                    else appPreferences.OpenAiReasoningEfforts[model]=effort;
+                    SavePreferences();
+                };
+                heading.Items.Add(option);
+            }
+            cloudMenu.Items.Add(heading);cloudMenu.PlacementTarget=ModelSelectionPanel;cloudMenu.IsOpen=true;
+            return;
+        }
         var path=loadedModelPath;
         var menu=new ContextMenu();
         Add(menu,ContextStatusText.Text,()=>BrainBoxDialog.Show(this,Title,ModelPathBox.Text,ContextStatusBadge.ToolTip?.ToString()??"",BrainBoxDialogKind.Information));

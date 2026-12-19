@@ -1,4 +1,4 @@
-BrainBox Core 0.5.0-beta — Public
+BrainBox Core 0.5.1-beta — Public
 
 Русский
 Windows 10/11 x64. Для нативного движка нужен Microsoft Visual C++ 2015–2022 x64 Redistributable:

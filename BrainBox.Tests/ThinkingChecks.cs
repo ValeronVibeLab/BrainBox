@@ -36,6 +36,7 @@ internal static class ThinkingChecks
     static void Check(bool condition){if(!condition)throw new Exception("Reasoning control check failed");}
     internal static void Unit()
     {
+        OpenAiRequestChecks.Run();
         Check(ThinkingTemplateProbe.Classify(null,null,null)==ThinkingSupport.Unknown);
         Check(ThinkingTemplateProbe.Classify("plain template",null,null)==ThinkingSupport.Unsupported);
         Check(ThinkingTemplateProbe.Classify("reasoning_effort",null,null)==ThinkingSupport.Unknown);
@@ -72,5 +73,59 @@ internal static class ThinkingChecks
             Check(completions.Requests.TakeLast(2).SequenceEqual(new[]{(true,(bool?)enabled),(false,(bool?)enabled)}));
         }
         Check(!new ModelProfile().ThinkingEnabled);
+    }
+}
+
+internal static class OpenAiRequestChecks
+{
+    sealed class Capture : HttpMessageHandler
+    {
+        internal readonly List<JsonElement> Requests=[];
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+        {
+            if(request.RequestUri?.AbsoluteUri!="https://api.openai.com/v1/chat/completions")throw new Exception("Unexpected endpoint");
+            using var json=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            Requests.Add(json.RootElement.Clone());
+            bool stream=json.RootElement.GetProperty("stream").GetBoolean();
+            string body=stream
+                ? "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n"
+                : "{\"choices\":[{\"message\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}";
+            return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(body,Encoding.UTF8,stream?"text/event-stream":"application/json")};
+        }
+    }
+    internal static void Run()
+    {
+        var old=Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+        Environment.SetEnvironmentVariable("OPENAI_API_KEY","test-only");
+        try
+        {
+            using var capture=new Capture();
+            using var http=new HttpClient(capture);
+            var engine=new OpenAiApiEngine(http);
+            var token=CancellationToken.None;
+            var tools=new object[]{new{type="function",function=new{name="list_files",parameters=new{type="object",properties=new{}}}}};
+            foreach(var model in new[]{"gpt-4.1","gpt-5.1"})
+            {
+                engine.StartAsync(model,"high").GetAwaiter().GetResult();
+                engine.ChatAsync([new ChatMessage("user","hello")],_=>{},token).GetAwaiter().GetResult();
+                foreach(var access in new[]{"workspace restricted","full access"})
+                    engine.ToolChatAsync([new{role="system",content=access},new{role="user",content="list files"}],tools,false,token,1024).GetAwaiter().GetResult();
+                foreach(var request in capture.Requests.TakeLast(3))
+                {
+                    if(request.TryGetProperty("reasoning_effort",out var effort)!=(model=="gpt-5.1"))throw new Exception("Reasoning parameter presence");
+                    if(model=="gpt-5.1"&&effort.GetString()!="high")throw new Exception("Reasoning parameter value");
+                    foreach(var name in new[]{"temperature","top_k","min_p","seed"})
+                        if(request.TryGetProperty(name,out _))throw new Exception("Unexpected parameter: "+name);
+                }
+                if(capture.Requests[^3].GetProperty("stream").GetBoolean()!=true||
+                   capture.Requests[^2].GetProperty("stream").GetBoolean()||
+                   !capture.Requests[^1].TryGetProperty("tools",out _))throw new Exception("Request mode mismatch");
+            }
+            engine.StartAsync("gpt-5.1").GetAwaiter().GetResult();
+            engine.ToolChatAsync([],[],false,token,1024).GetAwaiter().GetResult();
+            if(capture.Requests[^1].TryGetProperty("reasoning_effort",out _)||capture.Requests[^1].TryGetProperty("tools",out _))
+                throw new Exception("Default fields must be omitted");
+        }
+        finally{Environment.SetEnvironmentVariable("OPENAI_API_KEY",old);}
     }
 }

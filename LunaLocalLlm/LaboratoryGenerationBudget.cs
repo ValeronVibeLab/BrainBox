@@ -5,6 +5,8 @@ public static class LaboratoryGenerationBudget
     public const int PreferredMaxTokens=32_768;
     const int ContextReserve=1_024;
 
+    public static int DeliveryGenerationReserve(int available)=>Math.Min(4096,Math.Max(0,available/4));
+
     public static int Calculate(int contextSize,int serializedRequestCharacters)
     {
         // JSON characters are not tokens.  Treating every character as one

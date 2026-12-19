@@ -1,7 +1,21 @@
 namespace LunaLocalLlm;
 
+public enum MemoryWriteMode { Off, OnRequest, Automatic }
+
 public sealed class AgentModuleSettings
 {
+    public bool MemoryRead {get;set;}=true;
+    public MemoryWriteMode MemoryWrite {get;set;}=MemoryWriteMode.OnRequest;
+    public static bool IsExplicitMemoryRequest(string? text)
+    {
+        if(string.IsNullOrWhiteSpace(text))return false;
+        text=text.TrimStart();
+        const string command="/remember";
+        return text.StartsWith(command,StringComparison.OrdinalIgnoreCase)&&
+            (text.Length==command.Length||char.IsWhiteSpace(text[command.Length]));
+    }
+    public bool CanWrite(bool authorized)=>MemoryWrite==MemoryWriteMode.Automatic||(MemoryWrite==MemoryWriteMode.OnRequest&&authorized);
+    public bool CommentActions {get;set;}=true;
     public bool InitialAnalysis {get;set;}=true;
     public bool PeriodicAnalysis {get;set;}
     public int AnalysisInterval {get;set;}=10;

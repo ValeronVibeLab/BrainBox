@@ -38,55 +38,7 @@ public static class ResponseTextNormalizer
         return value;
     }
 
-    public static string ForSpeech(string source, bool clean)
-    {
-        if (string.IsNullOrWhiteSpace(source)) return string.Empty;
-        if (!clean) return source.Trim();
-        var value = RemoveMarkdown(source);
-        value = RemoveEmojiAndDecorations(value);
-        value = Regex.Replace(value, @"https?://\S+|www\.\S+", " ссылка ", RegexOptions.IgnoreCase);
-        value = Regex.Replace(value, @"[\t ]+", " ");
-        value = Regex.Replace(value, @"\s*\r?\n\s*", ". ");
-        value = Regex.Replace(value, @"(?:\.\s*){2,}", ". ");
-        return value.Trim(' ', '.');
-    }
-
-    public static bool TryTakeSpeechSegment(StringBuilder source, out string segment)
-    {
-        segment = string.Empty;
-        if (source.Length == 0) return false;
-        var fenced = false;
-        var inlineCode = false;
-        var linkLabelDepth = 0;
-        var linkTargetDepth = 0;
-        for (var i = 0; i < source.Length; i++)
-        {
-            if (i + 2 < source.Length && source[i] == '`' && source[i + 1] == '`' && source[i + 2] == '`')
-            {
-                fenced = !fenced; i += 2; continue;
-            }
-            if (!fenced && source[i] == '`') { inlineCode = !inlineCode; continue; }
-            if (!fenced && !inlineCode)
-            {
-                if (source[i] == '[') linkLabelDepth++;
-                else if (source[i] == ']' && linkLabelDepth > 0) linkLabelDepth--;
-                else if (source[i] == '(' && i > 0 && source[i - 1] == ']') linkTargetDepth++;
-                else if (source[i] == '(' && linkTargetDepth > 0) linkTargetDepth++;
-                else if (source[i] == ')' && linkTargetDepth > 0) linkTargetDepth--;
-            }
-            if (fenced || inlineCode || linkLabelDepth > 0 || linkTargetDepth > 0) continue;
-            if (source[i] is '.' or '!' or '?' or '。' or '！' or '？' or '\n')
-            {
-                var length = i + 1;
-                segment = source.ToString(0, length);
-                source.Remove(0, length);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    static string RemoveMarkdown(string source)
+    internal static string RemoveMarkdown(string source)
     {
         var normalized = source.Replace("\r\n", "\n").Replace('\r', '\n');
         var result = new StringBuilder(normalized.Length);
@@ -158,7 +110,7 @@ public static class ResponseTextNormalizer
         return line;
     }
 
-    static string RemoveEmojiAndDecorations(string source)
+    internal static string RemoveEmojiAndDecorations(string source)
     {
         var result = new StringBuilder(source.Length);
         foreach (var rune in source.EnumerateRunes())

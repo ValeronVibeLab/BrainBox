@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -10,7 +10,19 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>Assets\BrainBoxIcon.ico</ApplicationIcon>
     <CoreBuild Condition="'$(CoreBuild)' == ''">false</CoreBuild>
-    <Version>0.4.5-beta</Version>
+    <Version>0.5.0-beta</Version>
+    <AssemblyVersion>0.5.0.0</AssemblyVersion>
+    <FileVersion>0.5.0.0</FileVersion>
+    <InformationalVersion>0.5.0-beta</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+  <Import Project="BrainBoxEdition.props" />
+  <PropertyGroup Condition="'$(BrainBoxPackagingBuild)' == 'true'">
+    <RuntimeFrameworkVersion>10.0.12</RuntimeFrameworkVersion>
+    <TargetLatestRuntimePatch>false</TargetLatestRuntimePatch>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <NuGetLockFilePath>$(MSBuildProjectDirectory)\Packaging\packages.$(BrainBoxEdition).lock.json</NuGetLockFilePath>
   </PropertyGroup>
 
   <ItemGroup>
@@ -31,11 +43,14 @@
     <Content Include="Assets\Fonts\SourceSans3-LICENSE.txt"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="Assets\BrainBoxIcon.ico"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="Assets\BrainBoxIcon.png"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="VoiceRuntime\**" Exclude="VoiceRuntime\**\__pycache__\**" Condition="'$(ExcludeVoiceRuntime)' != 'true'"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="WhisperRuntime\**" Condition="'$(ExcludeWhisperRuntime)' != 'true'"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    
+    
     <PackageReference Include="Emoji.Wpf" Version="0.3.4" />
-    <PackageReference Include="NAudio" Version="2.2.1" />
+    
   </ItemGroup>
+
+  <!-- Reserved for the public profile after the voice lifecycle and XAML are separated. -->
+  
   <PropertyGroup Condition="'$(CoreBuild)' == 'true'">
     <DefineConstants>$(DefineConstants);BRAINBOX_CORE</DefineConstants>
   </PropertyGroup>
@@ -47,5 +62,15 @@
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
   </ItemGroup>
+
+  <Target Name="ValidateBrainBoxEdition" BeforeTargets="PrepareForBuild;CollectPackageReferences;PrepareForPublish"><Error Condition="'$(BrainBoxEdition)' != 'Public'" Text="This source tree supports only BrainBoxEdition=Public." /></Target>
+  <Target Name="GuardPublicPublish" BeforeTargets="PrepareForPublish;Publish" DependsOnTargets="ValidateBrainBoxEdition">
+    <PropertyGroup Condition="'$(BrainBoxEdition)' == 'Public' and '$(BrainBoxLocalTestPackaging)' == 'true' and '$(PublishDir)' != ''">
+      <_BrainBoxPublishPath>$([System.IO.Path]::GetFullPath('$(PublishDir)'))</_BrainBoxPublishPath>
+      <_BrainBoxTempPath>$([System.IO.Path]::GetTempPath())</_BrainBoxTempPath>
+      <_BrainBoxPublishInTemp>$([System.String]::Copy('$(_BrainBoxPublishPath)').StartsWith('$(_BrainBoxTempPath)', System.StringComparison.OrdinalIgnoreCase))</_BrainBoxPublishInTemp>
+    </PropertyGroup>
+    <Error Condition="'$(BrainBoxEdition)' == 'Public' and ('$(BrainBoxLocalTestPackaging)' != 'true' or '$(_BrainBoxPublishInTemp)' != 'True')" Text="Public publishing is blocked except for explicit local tests under the temporary directory." />
+  </Target>
 
 </Project>

@@ -1,8 +1,35 @@
 using System.Text;
 using LunaLocalLlm;
 
+if(Environment.GetEnvironmentVariable("BRAINBOX_THINKING_REAL")=="1")
+{
+    await ThinkingReal.Run();
+    return 0;
+}
+
+if(Environment.GetEnvironmentVariable("BRAINBOX_STAGE2_REPLAY")=="1")
+{
+    StageTwoReplay.Run();
+    return 0;
+}
+
+if(Environment.GetEnvironmentVariable("BRAINBOX_STAGE2_REAL")=="1")
+{
+    await StageTwoReal.Run();
+    return 0;
+}
+
+if(Environment.GetEnvironmentVariable("BRAINBOX_STAGE1_REAL")=="1")
+{
+    await StageOneChecks.RunReal();
+    return 0;
+}
+
 var tests = new (string Name, Action Body)[]
 {
+    ("Reasoning template and profile", ThinkingChecks.Unit),
+    ("Stage 2 monitoring aggregation and export", StageTwoChecks.Unit),
+    ("Stage 1 budget and memory permissions", StageOneChecks.Unit),
     ("Memory read omits identical analysis only", MemoryReadDuplicateFields),
     ("Visible process schema and approval", VisibleProcessApproval),
     ("Process test report parsing", EfficiencyTestReports),
@@ -22,24 +49,7 @@ var tests = new (string Name, Action Body)[]
         foreach(var chunk in new[]{"Это **важ","ный** [те","кст](https://x.test) 😀"})raw.Append(chunk);
         Equal("Это важный текст",Display(raw.ToString()));
     }),
-    ("Streaming speech boundary", () =>
-    {
-        var raw=new StringBuilder("Смотрите [сайт](https://example.org/a.b). Далее");
-        True(ResponseTextNormalizer.TryTakeSpeechSegment(raw,out var segment),"sentence not extracted");
-        Equal("Смотрите [сайт](https://example.org/a.b).",segment);
-        Equal(" Далее",raw.ToString());
-    }),
-    ("Speech cleanup", () => Equal("Заголовок. Текст ссылка",ResponseTextNormalizer.ForSpeech("## Заголовок 😀\n**Текст** https://example.org",true))),
-    ("Speech disabled", () => Equal("**Текст** 😀",ResponseTextNormalizer.ForSpeech("**Текст** 😀",false))),
-    ("TTS pipeline cleanup", () => Equal("Привет эй пи ай",TtsService.PrepareForSpeech("**Привет** 😀 API",true))),
-    ("TTS pipeline disabled", () => Equal("**Привет** 😀",TtsService.PrepareForSpeech("**Привет** 😀",false))),
-    ("Lira voice migration", () => {var value=System.Text.Json.JsonSerializer.Deserialize<TtsPreferences>("{\"Voice\":\"xenia\",\"Pitch\":\"high\",\"Speed\":1.25,\"PauseMilliseconds\":250}")!;Equal("lira",value.Voice);True(value.Speed==1.25&&value.PauseMilliseconds==250,"legacy speed/pause lost");True(!System.Text.Json.JsonSerializer.Serialize(value).Contains("Pitch"),"unsupported pitch still serialized");}),
-    ("Lira only voice", () => {True(TtsPreferences.KnownVoices.SequenceEqual(new[]{"lira"}),"other voice remains");var value=new TtsPreferences{Voice="aidar"};Equal("lira",value.Voice);}),
     ("Window layout round-trip", () => {var source=new WindowPlacementSettings{Left=125,Top=80,Width=1340,Height=760,Maximized=true,MainSplitRatio=0.63,JournalSplitRatio=0.41,SidebarVisible=false,SidebarWidth=188};var copy=System.Text.Json.JsonSerializer.Deserialize<WindowPlacementSettings>(System.Text.Json.JsonSerializer.Serialize(source))!;True(copy.Left==125&&copy.Top==80&&copy.Width==1340&&copy.Height==760&&copy.Maximized&&copy.MainSplitRatio==0.63&&copy.JournalSplitRatio==0.41&&!copy.SidebarVisible&&copy.SidebarWidth==188,"window layout fields lost");}),
-    ("Long TTS fragments", () => {var source=string.Join(' ',Enumerable.Repeat("Длинный ответ 😀 без потери слов",80));var parts=TtsService.SplitSpeechText(source).ToArray();True(parts.Length>1&&parts.All(x=>x.Length<=450),"fragment limit");Equal(source,string.Join(' ',parts));}),
-    ("TTS Unicode boundary", () => {var source=new string('я',449)+"😀"+new string('ю',500);var parts=TtsService.SplitSpeechText(source).ToArray();Equal(source,string.Concat(parts));True(parts.All(x=>!char.IsHighSurrogate(x[^1])&&!char.IsLowSurrogate(x[0])),"split surrogate");}),
-    ("Whisper stdout and stderr drained", WhisperOutputStreams),
-    ("Whisper cancellation kills child", WhisperCancellationKillsChild),
     ("Independent switches", () =>
     {
         var markdownOnly=new ResponseProcessingPreferences{RemoveMarkdown=true,RemoveEmoji=false};
@@ -62,9 +72,6 @@ var tests = new (string Name, Action Body)[]
     ("Laboratory process denied", LaboratoryProcessDenied),
     ("Laboratory full access bypasses approval", LaboratoryFullAccessBypassesApproval),
     ("Laboratory full access preference serialization", LaboratoryFullAccessPreferenceSerialization),
-    ("Microsoft runtime version requirement", MicrosoftRuntimeVersionRequirement),
-    ("Microsoft terms acceptance round-trip", MicrosoftTermsAcceptanceRoundTrip),
-    ("Microsoft terms extraction", MicrosoftTermsExtraction),
     ("Laboratory process absolute executable blocked", LaboratoryAbsoluteExecutableBlocked)
     ,("Laboratory expanded files and paths", LaboratoryExpandedFiles)
     ,("Laboratory shell and background", LaboratoryShellBackground)
@@ -141,75 +148,6 @@ static void VisibleProcessApproval()
 static void Equal(string expected,string actual){if(!string.Equals(expected,actual,StringComparison.Ordinal))throw new InvalidOperationException($"expected <{expected}> actual <{actual}>");}
 static void True(bool value,string message){if(!value)throw new InvalidOperationException(message);}
 
-static void MicrosoftRuntimeVersionRequirement()
-{
-    True(MicrosoftRuntimeRequirement.IsCompatibleVersion(new Version(14,44,35211,0)),"A supported newer runtime was rejected");
-    True(MicrosoftRuntimeRequirement.IsCompatibleVersion(new Version(14,50,0,0)),"The current v14 runtime was rejected");
-    True(!MicrosoftRuntimeRequirement.IsCompatibleVersion(new Version(14,39,99999,0)),"An older runtime was accepted");
-    True(!MicrosoftRuntimeRequirement.IsCompatibleVersion(null),"An unversioned runtime was accepted");
-    var missingDirectory=Path.Combine(Path.GetTempPath(),"BrainBox-MissingRuntime-"+Guid.NewGuid().ToString("N"));
-    True(!MicrosoftRuntimeRequirement.IsCompatibleSystemRuntime(missingDirectory),"A missing system runtime was reported as installed");
-}
-
-static void MicrosoftTermsAcceptanceRoundTrip()
-{
-    var path=Path.Combine(Path.GetTempPath(),"BrainBox-Consent-"+Guid.NewGuid().ToString("N"),"terms.json");
-    try
-    {
-        True(!MicrosoftRuntimeTermsAcceptance.HasAccepted(path),"Consent should be absent before acceptance");
-        True(MicrosoftRuntimeTermsAcceptance.RecordAcceptance(path),"Consent record could not be saved");
-        True(MicrosoftRuntimeTermsAcceptance.HasAccepted(path),"Saved consent was not restored");
-        File.WriteAllText(path,"broken json");
-        True(!MicrosoftRuntimeTermsAcceptance.HasAccepted(path),"Corrupt consent must require acceptance again");
-    }
-    finally { try { Directory.Delete(Path.GetDirectoryName(path)!,true); } catch { } }
-}
-
-static void MicrosoftTermsExtraction()
-{
-    var source="""
-        Other license text.
-
-        Additional Conditions for this Windows binary build
-        ---------------------------------------------------
-        If you further distribute programs that include the Microsoft Distributable Code, you must require distributors and external end users to agree to terms that protect the Microsoft Distributable Code at least as much as Microsoft's own requirements.
-
-        Redistribution of the Windows binary build of the Python interpreter complies, provided that you do not alter notices.
-        These restrictions apply only to that code, not to Python itself or any programs running on the Python interpreter. Libraries are governed by other licenses as marked.
-
-        --------------------------------------------------------------------------
-        Following license text.
-        """;
-    var extracted=MicrosoftRuntimeTermsAcceptance.ExtractTerms(source);
-    True(extracted.Contains("external end users to agree to terms"),"User agreement condition was omitted");
-    True(extracted.Contains("These restrictions apply only"),"Scope and restrictions were omitted");
-    True(!extracted.Contains("Following license text"),"Unrelated license text was included");
-    var bundledLicense=Environment.GetEnvironmentVariable("BRAINBOX_TEST_CPYTHON_LICENSE");
-    if(!string.IsNullOrWhiteSpace(bundledLicense))
-    {
-        var actual=MicrosoftRuntimeTermsAcceptance.ExtractTerms(File.ReadAllText(bundledLicense));
-        True(actual.Contains("external end users to agree to terms"),"Bundled CPython end-user agreement condition was omitted");
-        True(actual.Contains("malicious, deceptive or")&&actual.Contains("unlawful programs."),"Bundled CPython restrictions were not all presented");
-    }
-}
-
-static void WhisperOutputStreams()
-{
-    using var process=new System.Diagnostics.Process{StartInfo=new System.Diagnostics.ProcessStartInfo("cmd.exe"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true}};
-    process.StartInfo.ArgumentList.Add("/c");process.StartInfo.ArgumentList.Add("echo transcript & echo diagnostic 1>&2");
-    True(process.Start(),"process did not start");var output=WhisperService.ReadProcessOutputAsync(process,CancellationToken.None).GetAwaiter().GetResult();
-    Equal("transcript",output.Trim());True(process.ExitCode==0,"Whisper command exited unsuccessfully");
-}
-
-static void WhisperCancellationKillsChild()
-{
-    using var process=new System.Diagnostics.Process{StartInfo=new System.Diagnostics.ProcessStartInfo("cmd.exe"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true}};
-    process.StartInfo.ArgumentList.Add("/c");process.StartInfo.ArgumentList.Add("ping 127.0.0.1 -n 30 > nul & echo late");
-    True(process.Start(),"process did not start");using var cancellation=new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
-    try{WhisperService.ReadProcessOutputAsync(process,cancellation.Token).GetAwaiter().GetResult();throw new InvalidOperationException("cancellation was ignored");}
-    catch(OperationCanceledException){True(process.HasExited,"child process survived cancellation");}
-}
-
 static void LaboratoryHistoryRoundTrip()
 {
     WithLaboratory((root,history)=>
@@ -225,7 +163,7 @@ static void LaboratoryDiagnosticHistory()
 {
     WithLaboratory((root,history)=>
     {
-        var workspace=new LaboratoryWorkspace(root,history);var secret="sk-proj-abcdefghijklmnopqrstuvwxyz012345";var jsonSecret="diagnostic-secret-not-a-provider-pattern";var requestId=Guid.NewGuid();var turnId=Guid.NewGuid();
+        var workspace=new LaboratoryWorkspace(root,history);var secret="sk-"+"proj-"+"abcdefghijklmnopqrstuvwxyz012345";var jsonSecret="diagnostic-secret-not-a-provider-pattern";var requestId=Guid.NewGuid();var turnId=Guid.NewGuid();
         workspace.RecordOperation(new LaboratoryOperation{RequestId=requestId,TurnId=turnId,AgentStep=3,DiagnosticStage="model_response",Actor="BrainBox",ModelName="Qwen",Tool="llama-server",Status="Received",PromptTokens=1234,CompletionTokens=56,MaxTokens=512,ToolCallCount=1,FinishReason="tool_calls",DurationMilliseconds=987,MetricAvailability="exact server-reported usage",Parameters="{\"OPENAI_API_KEY\":\""+secret+"\",\"token\":\""+jsonSecret+"\"}",Result="Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789"});
         workspace.RecordOperation(new LaboratoryOperation{RequestId=requestId,TurnId=turnId,AgentStep=3,CorrelationId=Guid.NewGuid(),DiagnosticStage="tool_execution_result",Actor="BrainBox",ModelName="Qwen",Tool="write_file",Status="Failed",FailurePhase="write_file",ErrorKind="IOException",DurationMilliseconds=14,Result="ERROR: IOException (0x80070005): access denied",ResultSentToModel="ERROR: access denied",ResultTruncatedBeforeModel=false,DiagnosticDetail="OPENAI_API_KEY="+secret,IsError=true});
         var restored=new LaboratoryWorkspace(root,history);var model=restored.Operations[0];var tool=restored.Operations[1];

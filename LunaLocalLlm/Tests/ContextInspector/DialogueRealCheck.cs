@@ -15,7 +15,7 @@ static class DialogueRealCheck
         var engine=new HybridModelEngine();engine.UseDiagnosticClient(http,32768);
         ContextInspector.TestDirectory=Path.Combine(root,"resume-inspector");ContextInspector.Enabled=true;
         var agent=new LaboratoryAgent(engine,new LaboratoryWorkspace(Path.Combine(root,"workspace"),Path.Combine(root,"resume-operations")))
-            {ArchiveRoot=Path.Combine(root,"archive"),Modules=new(){InitialAnalysis=true}};
+            {ArchiveRoot=Path.Combine(root,"archive"),Modules=new(){MemoryWrite=MemoryWriteMode.Automatic,InitialAnalysis=true}};
         var user=new ChatMessage("user","Где находится файл и какой PID был у окна? Используй сохранённую историю.");
         messages.Add(user);
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(10));
@@ -52,7 +52,7 @@ static class DialogueRealCheck
             LaboratoryAgent Agent()
             {
                 var agent=new LaboratoryAgent(engine,new LaboratoryWorkspace(workspace,Path.Combine(root,"operations")))
-                    {ArchiveRoot=archive,Modules=new(){InitialAnalysis=true}};
+                    {ArchiveRoot=archive,Modules=new(){MemoryWrite=MemoryWriteMode.Automatic,InitialAnalysis=true}};
                 agent.ExecutionApprovalAsync=(_,_)=>Task.FromResult(true);
                 return agent;
             }

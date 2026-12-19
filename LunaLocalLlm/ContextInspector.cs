@@ -14,7 +14,7 @@ public static class ContextInspector
     public static bool Enabled { get; set; }
     internal static string? TestDirectory { get; set; }
     public static string DirectoryPath => TestDirectory??Path.Combine(BrainBoxData.LocalRoot,"LunaLocalLlm","Diagnostics","ContextInspector");
-    public static void Clear() { if(Directory.Exists(DirectoryPath)) Directory.Delete(DirectoryPath,true); }
+    public static void Clear() { if(Directory.Exists(DirectoryPath)) Directory.Delete(DirectoryPath,true); TaskMonitor.ResetSnapshotQuota(); }
     internal static readonly JsonSerializerOptions Options=new(){WriteIndented=true};
     static readonly Regex Credentials=new(@"(?i)\b(?:sk-[a-z0-9_-]{12,}|Bearer\s+[a-z0-9._~+/-]{8,}=*)",RegexOptions.Compiled);
     static readonly Regex Assignments=new(@"(?i)(\b(?:OPENAI_API_KEY|API_KEY|ACCESS_TOKEN|PASSWORD|SECRET)\s*[=:]\s*[""']?)[^\s""',;]+",RegexOptions.Compiled);
@@ -52,8 +52,12 @@ public static class ContextInspector
     internal static long SaveCount;
     internal static void Save(string path,object value)
     {
+        using var span=TaskMonitor.Span("inspector-write");
         var saveClock=System.Diagnostics.Stopwatch.StartNew();
-        try { var (node,masked)=Sanitize(value); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path,JsonSerializer.Serialize(new{secrets_masked=masked,data=node},Options),new UTF8Encoding(false)); }
+        try { var (node,masked)=Sanitize(value);
+            string json=JsonSerializer.Serialize(new{secrets_masked=masked,data=node},Options);
+            if(TaskMonitor.Current is { } monitor&&!monitor.ReserveSnapshot(Encoding.UTF8.GetByteCount(json)))return;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path,json,new UTF8Encoding(false)); }
         catch(Exception e){LaboratoryDiagnostics.Log("Context Inspector save failed: "+e.GetType().Name);}
         finally{Interlocked.Add(ref TotalSaveMilliseconds,saveClock.ElapsedMilliseconds);Interlocked.Increment(ref SaveCount);}
     }
@@ -67,6 +71,7 @@ public static class ContextInspector
         try
         {
             var response=await client.SendAsync(request,HttpCompletionOption.ResponseContentRead,token);
+            if(snapshot!=null) snapshot.HttpMilliseconds=clock.Elapsed.TotalMilliseconds;
             if(snapshot!=null) snapshot.Response(await response.Content.ReadAsByteArrayAsync(token),(int)response.StatusCode,clock.ElapsedMilliseconds);
             return response;
         }
@@ -77,9 +82,12 @@ public static class ContextInspector
 internal sealed class ContextSnapshot
 {
     readonly string folder; readonly object history; readonly object changes;
+    internal string Folder=>folder;
+    internal long Step {get;}
+    internal double? HttpMilliseconds {get;set;}
     public ContextSnapshot(Guid session,Guid request,Guid turn,long step,object history,object changes,string? root=null)
     {
-        folder=Path.Combine(root??ContextInspector.DirectoryPath,session.ToString("N"),request.ToString("N"),$"{step:D5}-{turn:N}");this.history=history;this.changes=changes;
+        Step=step;folder=Path.Combine(root??ContextInspector.DirectoryPath,session.ToString("N"),request.ToString("N"),$"{step:D5}-{turn:N}");this.history=history;this.changes=changes;
         ContextInspector.Save(Path.Combine(folder,"history.json"),new{session,request,turn,step,history,changes});
     }
     public void Request(byte[] bytes)=>SaveBody("request.json",bytes);

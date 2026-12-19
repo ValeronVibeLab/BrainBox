@@ -1,21 +1,38 @@
 param(
-    [Parameter(Mandatory=$true)][string]$BuildPath,
-    [Parameter(Mandatory=$true)][string]$ArchivePath
+    [ValidateSet('Public')][string]$BrainBoxEdition='Public',
+    [Parameter(Mandatory)][string]$BuildPath,
+    [Parameter(Mandatory)][string]$ArchivePath,
+    [switch]$LocalTestPackage
 )
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'BrainBoxPackaging.ps1')
 $build=(Resolve-Path -LiteralPath $BuildPath).Path
-if(-not(Test-Path -LiteralPath (Join-Path $build 'LunaLocalLlm.exe'))){throw 'Build folder has no BrainBox executable.'}
-foreach($name in 'Profile','portable-profile.enabled'){
-    if(Test-Path -LiteralPath (Join-Path $build $name)){throw "Private profile payload found: $name"}
-}
 $archive=[IO.Path]::GetFullPath($ArchivePath)
-if(Test-Path -LiteralPath $archive){throw 'Archive already exists; choose a new path.'}
+if($BrainBoxEdition -eq 'Public' -and !$LocalTestPackage){throw 'Public packaging is blocked except for local tests.'}
+if($LocalTestPackage -and (!(Test-BrainBoxWithinPath $build ([IO.Path]::GetTempPath())) -or !(Test-BrainBoxWithinPath $archive ([IO.Path]::GetTempPath())))){throw 'Test packages must stay in the temporary directory.'}
+if(Test-Path -LiteralPath $archive){throw 'Archive already exists.'}
+if([IO.Path]::GetExtension($archive) -ne '.zip'){throw 'Archive must be a ZIP file.'}
+if(Test-BrainBoxWithinPath $archive $build){throw 'Archive must be outside the build directory.'}
+$info=Get-Content -LiteralPath (Join-Path $build 'BUILD-INFO.txt') -Raw
+if($info -notmatch "(?m)^Edition: $BrainBoxEdition\r?$"){throw 'Build edition does not match.'}
+Assert-BrainBoxPayload $build $BrainBoxEdition
+Assert-BrainBoxPayloadManifest $build
 $parent=Split-Path $archive -Parent
-if(-not(Test-Path -LiteralPath $parent)){New-Item -ItemType Directory -Force -Path $parent | Out-Null}
-if(-not(Get-Command tar.exe -ErrorAction SilentlyContinue)){throw 'Windows tar.exe is required for long runtime paths.'}
+New-Item -ItemType Directory -Force -Path $parent | Out-Null
 & tar.exe -a -c -f $archive -C $build .
-if($LASTEXITCODE -ne 0){throw "ZIP creation failed ($LASTEXITCODE): $archive"}
-$hash=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash *$([IO.Path]::GetFileName($archive))" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
-Write-Host "Package: $archive"
-Write-Host "SHA256: $hash"
+if($LASTEXITCODE -ne 0){throw 'Archive creation failed.'}
+& tar.exe -tf $archive | Out-Null
+if($LASTEXITCODE -ne 0){throw 'Archive integrity check failed.'}
+$check=Join-Path ([IO.Path]::GetTempPath()) ('BrainBox-archive-check-'+[guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $check | Out-Null
+try {
+    & tar.exe -xf $archive -C $check
+    if($LASTEXITCODE -ne 0){throw 'Archive extraction failed.'}
+    Assert-BrainBoxPayloadManifest $check
+} finally {
+    if(!(Test-BrainBoxWithinPath $check ([IO.Path]::GetTempPath()))){throw 'Invalid archive check path.'}
+    Remove-Item -LiteralPath $check -Recurse -Force
+}
+"$((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()) *$([IO.Path]::GetFileName($archive))" |
+    Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
+Write-Host "Local archive validated: $archive"

@@ -1,8 +1,13 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 namespace LunaLocalLlm;
 
 public sealed class ResponseProcessingPreferences
 {
     public bool RemoveMarkdown { get; set; } = true;
     public bool RemoveEmoji { get; set; } = true;
-    public bool CleanTextForSpeech { get; set; } = true;
+    // Retain legacy and future fields when a profile is saved by either edition.
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalSettings { get; set; }
 }

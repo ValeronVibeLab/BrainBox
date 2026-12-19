@@ -40,7 +40,7 @@ public static class ChatStorage
         catch(Exception ex)
         {
             try{File.Copy(DataPath,$"{DataPath}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}",false);}catch{}
-            AudioDiagnostics.Log($"chat storage read failed: {ex.Message}");
+            AppDiagnostics.Log($"chat storage read failed: {ex.Message}");
             return new();
         }
     }
@@ -53,6 +53,6 @@ public static class ChatStorage
             var temporary=DataPath+".tmp";File.WriteAllText(temporary,JsonSerializer.Serialize(store,JsonOptions));
             File.Move(temporary,DataPath,true);
         }
-        catch(Exception ex){AudioDiagnostics.Log($"chat storage write failed: {ex.Message}");}
+        catch(Exception ex){AppDiagnostics.Log($"chat storage write failed: {ex.Message}");}
     }
 }

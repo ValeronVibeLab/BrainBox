@@ -51,15 +51,14 @@ internal static class GgufPlanningChecks
         string? runtime=Environment.GetEnvironmentVariable("BRAINBOX_GGUF_AUDIT_RUNTIME");
         if(runtime!=null)
         {
-            foreach(string path in new[]{@"D:\LLM\Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf",
-                @"D:\LLM\Qwen3-Coder-Next-Q4_K_M\Qwen3-Coder-Next-Q4_K_M-00004-of-00004.gguf"})
+            foreach(string path in new[]{Environment.GetEnvironmentVariable("BRAINBOX_GGUF_AUDIT_MODEL")??throw new Exception("Model required"), Environment.GetEnvironmentVariable("BRAINBOX_GGUF_AUDIT_SHARD")??throw new Exception("Shard required")})
             {
                 var files=GgufModelFiles.Resolve(path);
                 var actual=await ContextPlanner.CreateAsync(path,new ModelProfile{AutomaticContext=false,ContextSize=16000},runtime);
                 Check(actual.ModelPath==files.FirstPath&&actual.FileBytes==files.TotalBytes&&actual.ContextSize==16000,"Real GGUF plan");
                 Console.WriteLine($"GGUF AUDIT: {Path.GetFileName(files.FirstPath)} files={files.Parts.Count} bytes={files.TotalBytes} estimator={actual.ModelMiB}+{actual.ContextMiB}+{actual.ComputeMiB} MiB required={actual.RequiredMiB} budget={actual.BudgetMiB} fits={actual.FitsBudget}");
             }
-            var auto=await ContextPlanner.CreateAsync(@"D:\LLM\Qwen3-Coder-Next-Q4_K_M\Qwen3-Coder-Next-Q4_K_M-00001-of-00004.gguf",
+            var auto=await ContextPlanner.CreateAsync((Environment.GetEnvironmentVariable("BRAINBOX_GGUF_AUDIT_SHARD")??throw new Exception("Shard required")),
                 new ModelProfile{AutomaticContext=true,ContextSize=16000},runtime);
             Check(auto.FitsBudget||auto.ContextSize==16000,"Unsafe automatic plan must use configured context");
         }

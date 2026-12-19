@@ -31,6 +31,7 @@ public sealed class AgentHistoryArchive
     }
     public void Record(string kind,object data)
     {
+        using var span=TaskMonitor.Span("archive");
         string entry=JsonSerializer.Serialize(new{sequence=history.Count+1,kind,data},JsonOptions);
         if(persist)File.AppendAllText(Path.Combine(directory,"history.jsonl"),entry+Environment.NewLine,new UTF8Encoding(false));
         history.Add(entry);
@@ -166,13 +167,13 @@ public sealed class AgentHistoryArchive
                     .Concat(operations.Where(op=>numbers.Contains(op.Number)&&!matchNumbers.Contains(op.Number)).Reverse()).Take(20);
             }
             var selectedOperations=selected.ToArray();
-            int perResult=Math.Max(1,12000/Math.Max(1,selectedOperations.Length));
+
             var output=new List<object>();
             foreach(var op in selectedOperations)
             {
                 int offset=direct?Number("offset",0,0,int.MaxValue):0;
                 if(offset>op.Result.Length)return "ERROR: offset exceeds result length";
-                int length=direct?Number("length",op.Result.Length,1,int.MaxValue):perResult;
+                int length=direct?Number("length",op.Result.Length,1,int.MaxValue):op.Result.Length;
                 int end=offset+(int)Math.Min((long)length,op.Result.Length-offset);
                 string text=op.Result[offset..end];
                 object result=offset==0&&end==op.Result.Length?text:

@@ -15,9 +15,9 @@ Check(noData is null, "Empty statistics must not produce a section.");
 
 var stats = new List<ModelResponseMeasurement>
 {
-    new() { ModelKey = "a", ModelName = "Афина", ModelSize = "9B", Quantization = "Q4_K_M", InputTokens = 100, OutputTokens = 20, ContextTokens = 100, ContextWindow = 8192, TimeToFirstTokenSeconds = 1, GenerationSeconds = 2 },
-    new() { ModelKey = "a", ModelName = "Афина", ModelSize = "9B", Quantization = "Q4_K_M", InputTokens = 200, OutputTokens = 10, ContextTokens = 260, ContextWindow = 8192, TimeToFirstTokenSeconds = 3, GenerationSeconds = 1 },
-    new() { ModelKey = "b", ModelName = "Пикси", OutputTokens = 5, GenerationSeconds = 1 }
+    new() { MetricsVersion = 2, DecodeSeconds = 2, PeakContextTokens = 100, ModelKey = "a", ModelName = "Афина", ModelSize = "9B", Quantization = "Q4_K_M", InputTokens = 100, OutputTokens = 20, ContextTokens = 100, ContextWindow = 8192, TimeToFirstTokenSeconds = 1, GenerationSeconds = 2 },
+    new() { MetricsVersion = 2, DecodeSeconds = 1, PeakContextTokens = 260, ModelKey = "a", ModelName = "Афина", ModelSize = "9B", Quantization = "Q4_K_M", InputTokens = 200, OutputTokens = 10, ContextTokens = 260, ContextWindow = 8192, TimeToFirstTokenSeconds = 3, GenerationSeconds = 1 },
+    new() { MetricsVersion = 2, DecodeSeconds = 1, ModelKey = "b", ModelName = "Пикси", OutputTokens = 5, GenerationSeconds = 1 }
 };
 var report = ChatStatisticsFormatter.Format(stats) ?? throw new InvalidOperationException("Statistics report was not produced.");
 Check(report.Contains("Ответов модели: 2"), "Completed responses were not grouped.");
@@ -26,25 +26,6 @@ Check(report.Contains("Сгенерировано выходных токено�
 Check(report.Contains("Средняя скорость генерации: 10,0 токена/с"), "Generation speed must be weighted by generation time.");
 Check(report.Contains("Максимальное использование контекста: 260 / 8 192 токенов") || report.Contains("Максимальное использование контекста: 260 / 8192 токенов"), "Maximum context was not included.");
 Check(report.Contains("Модель: Пикси"), "Multiple model groups were not retained.");
-
-var start = DateTime.UtcNow;
-var vad = new VoiceActivityDetector(TimeSpan.FromSeconds(2));
-for (var i = 0; i < 14; i++) vad.Feed(0.003f, start.AddMilliseconds(i * 50));
-for (var i = 0; i < 9; i++) vad.Feed(0.030f, start.AddMilliseconds(700 + i * 50));
-Check(vad.HasSpeech, "Sustained voice must be detected.");
-Check(vad.HasMeaningfulSpeech, "A sustained voice fragment must be eligible for Whisper.");
-
-var noiseVad = new VoiceActivityDetector(TimeSpan.FromSeconds(2));
-for (var i = 0; i < 14; i++) noiseVad.Feed(0.003f, start.AddMilliseconds(i * 50));
-for (var i = 0; i < 5; i++) noiseVad.Feed(0.030f, start.AddMilliseconds(700 + i * 50));
-Check(!noiseVad.HasMeaningfulSpeech, "A short noise burst must not be eligible for Whisper.");
-
-var irregularVad = new VoiceActivityDetector(TimeSpan.FromSeconds(2));
-for (var i = 0; i < 14; i++) irregularVad.Feed(0.003f, start.AddMilliseconds(i * 50));
-irregularVad.Feed(0.030f, start.AddMilliseconds(700));
-irregularVad.Feed(0.030f, start.AddMilliseconds(820));
-irregularVad.Feed(0.030f, start.AddMilliseconds(940));
-Check(!irregularVad.HasMeaningfulSpeech, "Sparse callbacks must not inflate speech duration.");
 
 var longAgentRun = new LaboratoryActionMonitor();
 for(var i=0;i<25;i++)longAgentRun.Observe("read_file",$"{{\"path\":\"file-{i}.py\"}}",$"content-{i}",false);

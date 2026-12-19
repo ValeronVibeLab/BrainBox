@@ -14,7 +14,7 @@ public sealed class WindowPlacementSettings
     public double Width { get; set; }
     public double Height { get; set; }
     public bool Maximized { get; set; }
-    public double MainSplitRatio {get;set;}=0.55;
+    public double MainSplitRatio {get;set;}=0.75;
     public double JournalSplitRatio {get;set;}=0.57;
     public bool SidebarVisible {get;set;}=true;
     public double SidebarWidth {get;set;}=204;

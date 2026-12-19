@@ -57,12 +57,14 @@ public sealed class ReflectivePlan
         if(storage=="next_action")
         {
             if(!hasText)return "ERROR: Next Action requires text";
+            if(copy[storage]?.ToString()==text.GetString())return Encode(new{status="unchanged",id="next_action",section});
             copy[storage]=text.GetString();
             try{Accept(copy.ToJsonString(Relaxed));}catch(FormatException error){return "ERROR: "+error.Message;}
             return Encode(new{status="updated",id="next_action",section});
         }
         if(copy[storage] is not JsonArray)copy[storage]=new JsonArray();
         var entries=copy[storage]!.AsArray();
+        var before=copy.ToJsonString(Relaxed);
         var entry=entries.FirstOrDefault(e=>e?["id"]?.ToString()==id) as JsonObject;
         bool created=entry==null;
         if(entry==null){entry=new JsonObject{["id"]=id};entries.Add(entry);}
@@ -74,6 +76,7 @@ public sealed class ReflectivePlan
         }
         if(storage=="progress"&&entry["status"]==null)entry["status"]="Pending";
         if(storage=="completion_criteria"&&entry["status"]==null)entry["status"]="Pending";
+        if(copy.ToJsonString(Relaxed)==before)return Encode(new{status="unchanged",id,section});
         try{Accept(copy.ToJsonString(Relaxed));}
         catch(FormatException error){return "ERROR: "+error.Message;}
         return Encode(new{status=created?"created":"updated",id,section});
@@ -92,10 +95,12 @@ public sealed class ReflectivePlan
     public List<object> AllHistory {get;}=[];
     public List<List<object>> Groups {get;}=[];
     public List<object> RecentHistory(int count)=>Groups.TakeLast(Math.Max(1,count)).SelectMany(x=>x).ToList();
-    public string WorkPrompt()
+    public string WorkPrompt(bool read=true,bool write=true,bool automatic=true)
     {
         var text="Выполняй задачу пользователя последовательно. Выбери следующее действие инструментом или дай итоговый ответ по проверенным результатам.";
-        if(Modules?.WorkingMemory==true)text+=" Общая рабочая память доступна через memory_read и memory_write.";
+        if(Modules?.WorkingMemory==true&&read)text+=" Общая рабочая память доступна через memory_read.";
+        if(Modules?.WorkingMemory==true&&write)text+=" Для записи доступен memory_write.";
+        if(automatic&&write)text+=" Сохраняй только сведения, которые имеют существенную ценность для дальнейшей работы. Запись в память не является обязательной частью выполнения каждого запроса. Не сохраняй повторно уже известную информацию и сведения, не имеющие дальнейшей практической ценности.";
         if(Modules?.HistorySearch==true)text+=" Предыдущие действия доступны через history_search.";
         if(Modules?.RepetitionControl==true)text+=" Перед повтором действия проверь его предыдущий результат.";
         return text;

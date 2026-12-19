@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <BrainBoxEdition Condition="'$(BrainBoxEdition)' == ''">Public</BrainBoxEdition>
+    <BrainBoxVoiceIsolationReady>true</BrainBoxVoiceIsolationReady>
+    <BrainBoxVoiceItemsEnabled>false</BrainBoxVoiceItemsEnabled>
+  </PropertyGroup>
+</Project>

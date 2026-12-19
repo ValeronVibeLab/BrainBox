@@ -1,0 +1,5 @@
+<Project>
+  <PropertyGroup>
+    <BrainBoxEdition Condition="'$(BrainBoxEdition)' == ''">Public</BrainBoxEdition>
+  </PropertyGroup>
+</Project>

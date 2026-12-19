@@ -15,15 +15,32 @@ public sealed class HybridModelEngine
     public HybridModelEngine(string? runtimeDirectory){local=new LlamaServer(runtimeDirectory);local.StatusChanged+=(s,e)=>StatusChanged?.Invoke(this,e);cloud.StatusChanged+=(s,e)=>StatusChanged?.Invoke(this,e);}
     internal AgentResourceSample ResourceSample()=>useCloud?AgentResourceSample.Capture(null):local.ResourceSample();
     internal void UseDiagnosticClient(HttpClient client,int contextSize=131072)=>local.UseDiagnosticClient(client,contextSize);
-    public bool SupportsThinking=>!useCloud&&local.SupportsThinking; public bool SupportsSystemRole=>useCloud||local.SupportsSystemRole; public bool SupportsTools=>useCloud||local.SupportsTools; public int ContextSize=>useCloud?cloud.ContextSize:local.ContextSize; public bool IsCloud=>useCloud;
+    public ThinkingSupport ThinkingSupport=>useCloud?ThinkingSupport.Unknown:local.ThinkingSupport; public bool SupportsThinking=>ThinkingSupport==ThinkingSupport.Supported; public bool SupportsSystemRole=>useCloud||local.SupportsSystemRole; public bool SupportsTools=>useCloud||local.SupportsTools; public int ContextSize=>useCloud?cloud.ContextSize:local.ContextSize; public bool IsCloud=>useCloud;
     internal ModelProfile? ActiveLocalProfile=>useCloud?null:local.ActiveProfile;
     public Task<string?> TryAttachExistingAsync()=>local.TryAttachExistingAsync(); public Task StartAsync(string model,ModelProfile? profile=null){useCloud=false;return local.StartAsync(model,profile);} public Task StartOpenAiAsync(string model){useCloud=true;return cloud.StartAsync(model);} public Task StopAsync()=>useCloud?cloud.StopAsync():local.StopAsync(); public void UpdateGenerationSettings(ModelProfile profile){if(!useCloud)local.UpdateGenerationSettings(profile);}
     public Task<IReadOnlyList<ChatMessage>> BuildContextAsync(IReadOnlyList<ChatMessage> m,bool h,string c,string i,CancellationToken t)=>useCloud?cloud.BuildContextAsync(m,h,c,i,t):local.BuildContextAsync(m,h,c,i,t);
     public Task<ChatResult> ChatAsync(IReadOnlyList<ChatMessage> m,bool thinking,Action<string> content,Action<bool>? state,CancellationToken t)=>useCloud?cloud.ChatAsync(m,content,t):local.ChatAsync(m,thinking,content,state,t);
-    internal Task<ToolChatResult> ToolChatAsync(IReadOnlyList<object> m,IReadOnlyList<object> tools,bool required,CancellationToken t,int? max=null,ContextSnapshot? snapshot=null)=>useCloud?cloud.ToolChatAsync(m,tools,required,t,max,snapshot):local.ToolChatAsync(m,tools,required,t,max,snapshot);
+    internal async Task<ToolChatResult> ToolChatAsync(IReadOnlyList<object> m,IReadOnlyList<object> tools,bool required,CancellationToken t,int? max=null,ContextSnapshot? snapshot=null)
+    {
+        var monitor=TaskMonitor.Current;
+        if(monitor==null)return useCloud?await cloud.ToolChatAsync(m,tools,required,t,max,snapshot):await local.ToolChatAsync(m,tools,required,t,max,snapshot);
+        monitor.Starting(snapshot?.Step??0);
+        var id=Guid.NewGuid();var at=DateTimeOffset.UtcNow;var clock=System.Diagnostics.Stopwatch.StartNew();
+        ToolChatResult? result=null;string? error=null;
+        try{return result=useCloud?await cloud.ToolChatAsync(m,tools,required,t,max,snapshot):await local.ToolChatAsync(m,tools,required,t,max,snapshot);}
+        catch(Exception e){error=e.GetType().Name;throw;}
+        finally
+        {
+            try{monitor.Model(new(id,TaskMonitor.PhaseName,snapshot?.Step??0,at,snapshot?.HttpMilliseconds??result?.HttpMilliseconds??clock.Elapsed.TotalMilliseconds,ContextSize,max,
+                result?.Timing??(result==null?null:new ServerTiming(result.PromptTokens,result.CompletionTokens,null,null,null,null)),snapshot?.Folder,error)
+                {ToolCalls=result?.ToolCalls.Count??0,Composition=ContextInspector.Enabled?TaskMonitor.Compose(m,tools):null});}catch{}
+        }
+    }
     public int GetLaboratoryMaxTokens(IReadOnlyList<object> m,IReadOnlyList<object> tools)=>useCloud?cloud.GetLaboratoryMaxTokens(m,tools):local.GetLaboratoryMaxTokens(m,tools);
-    internal Task<int> GetFullHistoryBudgetAsync(IReadOnlyList<object> m,IReadOnlyList<object> tools,CancellationToken token)
-        =>useCloud?Task.FromResult(cloud.GetFullHistoryBudget(m,tools)):local.GetFullHistoryBudgetAsync(m,tools,token);
+    internal Task<(int Count,bool Exact)> CountDeliveryTokensAsync(string text,CancellationToken token)
+        =>useCloud?Task.FromResult((System.Text.Encoding.UTF8.GetByteCount(text),false)):local.CountDeliveryTokensAsync(text,token);
+    internal Task<int> GetFullHistoryBudgetAsync(IReadOnlyList<object> m,IReadOnlyList<object> tools,CancellationToken token,bool delivery=false)
+        =>useCloud?Task.FromResult(cloud.GetFullHistoryBudget(m,tools)):local.GetFullHistoryBudgetAsync(m,tools,token,delivery);
     public Task<IReadOnlyList<string>> ListOpenAiModelsAsync(CancellationToken token)=>cloud.ListModelsAsync(token);
 }
 

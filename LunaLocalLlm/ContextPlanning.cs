@@ -126,9 +126,9 @@ public static partial class ContextPlanner
         try{await process.WaitForExitAsync(timeout.Token);}catch(OperationCanceledException) when(token.IsCancellationRequested){try{process.Kill(true);}catch{}throw;}
         catch(OperationCanceledException){try{process.Kill(true);}catch{}throw new TimeoutException(AppText.Pick("Расчёт контекста не завершился за 30 секунд.","Context calculation did not finish within 30 seconds."));}
         var output=await stdout;var diagnostics=await stderr;
-        if(process.ExitCode!=0){AudioDiagnostics.Log($"context estimator failed ({process.ExitCode}): {diagnostics}");throw new InvalidOperationException(AppText.Pick($"Оценщик памяти завершился с ошибкой ({process.ExitCode}). Подробности записаны в журнал.",$"Memory estimator exited with error ({process.ExitCode}). Details were written to the log."));}
+        if(process.ExitCode!=0){AppDiagnostics.Log($"context estimator failed ({process.ExitCode}): {diagnostics}");throw new InvalidOperationException(AppText.Pick($"Оценщик памяти завершился с ошибкой ({process.ExitCode}). Подробности записаны в журнал.",$"Memory estimator exited with error ({process.ExitCode}). Details were written to the log."));}
         var match=HostMemoryLine().Match(output);
-        if(!match.Success){AudioDiagnostics.Log($"unexpected context estimator output: stdout={output}; stderr={diagnostics}");throw new InvalidOperationException(AppText.Pick("Не удалось распознать результат llama-fit-params.exe. Формат вывода не соответствует установленной версии.","Failed to parse llama-fit-params.exe output. Output format does not match the installed version."));}
+        if(!match.Success){AppDiagnostics.Log($"unexpected context estimator output: stdout={output}; stderr={diagnostics}");throw new InvalidOperationException(AppText.Pick("Не удалось распознать результат llama-fit-params.exe. Формат вывода не соответствует установленной версии.","Failed to parse llama-fit-params.exe output. Output format does not match the installed version."));}
         return(long.Parse(match.Groups[1].Value,CultureInfo.InvariantCulture),long.Parse(match.Groups[2].Value,CultureInfo.InvariantCulture),long.Parse(match.Groups[3].Value,CultureInfo.InvariantCulture));
     }
 

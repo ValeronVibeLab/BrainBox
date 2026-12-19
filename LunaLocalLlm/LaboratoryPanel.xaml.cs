@@ -16,7 +16,6 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     public event Action<string,bool>? ContextSelectionChanged;
     public event Action<string>? WorkspacePathChanged;
     public event Action<bool>? WorkspaceRestrictionChanged;
-    public event Action? StopTaskRequested;
 
     public event Action<AgentExecutionOptions>? ExecutionOptionsChanged;
     public event Action<AgentModuleSettings>? ModulesChanged;
@@ -31,7 +30,15 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
         LaboratoryEnvironmentPassport.Invalidate();
         LaboratoryDiagnostics.Log("Environment passport cache invalidated by user.");
     }
-    public LaboratoryPanel(){InitializeComponent();ApplyLanguage();}
+    public LaboratoryPanel()
+    {
+        InitializeComponent();
+        ApplyLanguage();
+    }
+    void FitHeader(object? sender,SizeChangedEventArgs? e)
+    {
+
+    }
     void ContextSettings_Click(object sender,RoutedEventArgs e)
     {
         var dialog=new ContextSettingsWindow(ContextInspector.Enabled,agent?.Modules){Owner=Window.GetWindow(this)};
@@ -43,7 +50,6 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
         var args=new RoutedEventArgs();
         switch(dialog.SelectedAction)
         {
-            case "folder":OpenContextFolder_Click(this,args);break;
             case "clear":ClearInspector_Click(this,args);break;
             case "limits":ExecutionOptions_Click(this,args);break;
             case "environment":RefreshEnvironment_Click(this,args);break;
@@ -65,21 +71,23 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     }
     public void ApplyLanguage()
     {
+        MonitoringButton.Content=AppText.Pick("Мониторинг","Monitoring");
         ContextModeLabel.Text=AppText.Pick("Контекст","Context");
         ContextSettingsButton.Content=AppText.Pick("Параметры","Settings");
-        OpenContextFolderButton.Content=AppText.Pick("Папка","Folder");
-        OpenContextFolderButton.ToolTip=AppText.Pick("Открыть папку Context Inspector","Open Context Inspector folder");
+        OpenContextFolderButton.Content=AppText.Pick("Запросы и ответы","Requests and responses");
+        OpenContextFolderButton.ToolTip=AppText.Pick("Открыть архив запросов и ответов модели","Open the model request and response archive");
         DevelopmentTitle.Text=AppText.Pick("Разработка","Development");
+        AgentModeCaption.Text=AppText.Pick("Модульный агент · Full History","Modular agent · Full History");
         WorkspaceLabel.Text=AppText.Pick("Рабочая папка","Workspace folder");
         ChooseWorkspaceButton.Content=AppText.Pick("Обзор…","Browse…");
-        StopTaskButton.Content=AppText.Pick("■  Остановить задачу","■  Stop task");
         RestrictWorkspaceCheckBox.Content=AppText.Pick("Ограничить рабочей папкой","Restrict to workspace");
+        FitHeader(null,null);LocalizeFeed();
         ToolsModeToggle.Content=AppText.Pick("Режим разработки","Dev mode");
         FullAccessToggle.Content=AppText.Pick("Полный доступ","Full access");
-        OpenProjectFolderButton.Content=AppText.Pick("▣  Открыть папку","▣  Open folder");
         OpenProjectFolderButton.ToolTip=AppText.Pick("Открыть рабочую папку проекта разработки","Open development workspace folder");
-        ClearHistoryButton.Content=AppText.Pick("⌫  Очистить список","⌫  Clear list");
-        ClearHistoryButton.ToolTip=AppText.Pick("Скрыть ранее отображённые действия; сохранённый журнал не удаляется","Hide displayed entries; saved log is not deleted");
+        System.Windows.Automation.AutomationProperties.SetName(OpenProjectFolderButton,AppText.Pick("Открыть папку","Open folder"));
+        ClearHistoryButton.Content=AppText.Pick("Очистить журнал","Clear log");
+        ClearHistoryButton.ToolTip=AppText.Pick("Очищает отображаемый журнал действий. Сохранённые данные не удаляются.","Clears the displayed action log. Saved data is not deleted");
         CopyMenuButton.Content=AppText.Pick("⧉  Копировать  ▾","⧉  Copy  ▾");
         CopySelectedMenuItem.Header=AppText.Pick("Копировать выбранное действие","Copy selected action");
         CopyLatestMenuItem.Header=AppText.Pick("Копировать действия последнего запроса","Copy latest request actions");
@@ -92,8 +100,24 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     }
     public void Initialize(LaboratoryAgent laboratoryAgent)
     {
-        if(agent!=null)return;agent=laboratoryAgent;workspace=agent.Workspace;JournalList.ItemsSource=workspace.Operations;workspace.Changed+=WorkspaceChanged;observedOperationCount=workspace.Operations.Count;
+        if(agent!=null)return;agent=laboratoryAgent;
+        agent.MetricsChanged+=metrics=>Dispatcher.BeginInvoke(new Action(()=>UpdateMetrics(metrics)));
+        workspace=agent.Workspace;JournalList.ItemsSource=rawRows;workspace.Changed+=WorkspaceChanged;observedOperationCount=workspace.Operations.Count;
         synchronizingModes=true;ToolsModeToggle.IsChecked=agent.Enabled;FullAccessToggle.IsChecked=agent.FullAccessEnabled;WorkspacePathBox.Text=workspace.RootPath;RestrictWorkspaceCheckBox.IsChecked=workspace.RestrictToWorkspace;synchronizingModes=false;Refresh(true);
+    }
+    void UpdateMetrics(TaskMetrics m)
+    {
+        ShowMetrics(m);if(!slim)ShowLiveText(m);
+    }
+    void ShowLiveText(TaskMetrics m)
+    {
+        string input=m.LastInput?.ToString("N0")??"—",speed=m.DecodeSpeed?.ToString("F1")??"—";
+        LiveMetricsText.Text=$"{AppText.Pick("Шаг","Step")} {m.CurrentStep} · {input}/{m.Window:N0} · {speed} tok/s";
+    }
+    void Monitoring_Click(object sender,RoutedEventArgs e)
+    {
+        var window=new MonitoringWindow(agent?.LastMetrics,()=>agent?.LastMetrics){Owner=Window.GetWindow(this)};
+        window.Show();
     }
     public void ApplyStartupContext(string? mode,bool inspector)=>ContextInspector.Enabled=inspector;
     public string CurrentContextMode=>"ModularFullHistory";
@@ -113,12 +137,12 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     }
     public void SetToolsActive(bool active)
     {
-        var brush=(Brush)new BrushConverter().ConvertFromString(active?"#C4C2CE":"#2E2D38")!;JournalBorder.BorderBrush=DetailsBorder.BorderBrush=brush;DevelopmentTitle.Foreground=(Brush)new BrushConverter().ConvertFromString(active?"#FFE27A":"#8C8C8C")!;
+        TaskTitle.Foreground=BrainBoxPalette.Get(active?"TextBrushFFFFFF":"TextBrush8C8C8C");
+        if(currentMetrics==null)IdlePhase();DevelopmentTitle.Foreground=(Brush)new BrushConverter().ConvertFromString(active?"#FFE27A":"#8C8C8C")!;
     }
-    void ToolsModeToggle_Changed(object sender,RoutedEventArgs e){if(synchronizingModes)return;ToolsModeChanged?.Invoke(ToolsModeToggle.IsChecked==true);}
+    void ToolsModeToggle_Changed(object sender,RoutedEventArgs e){if(synchronizingModes)return;SetToolsActive(ToolsModeToggle.IsChecked==true);ToolsModeChanged?.Invoke(ToolsModeToggle.IsChecked==true);}
     void FullAccessToggle_Changed(object sender,RoutedEventArgs e){if(synchronizingModes)return;FullAccessChanged?.Invoke(FullAccessToggle.IsChecked==true);}
     void RestrictionChanged(object sender,RoutedEventArgs e){if(synchronizingModes)return;WorkspaceRestrictionChanged?.Invoke(RestrictWorkspaceCheckBox.IsChecked==true);}
-    void StopTask_Click(object sender,RoutedEventArgs e)=>StopTaskRequested?.Invoke();
     void ChooseWorkspace_Click(object sender,RoutedEventArgs e)
     {
         using var dialog=new System.Windows.Forms.FolderBrowserDialog{Description=AppText.Pick("Выберите папку разработки","Choose development workspace")};
@@ -136,13 +160,17 @@ public partial class LaboratoryPanel : System.Windows.Controls.UserControl
     void ClearDisplayedHistory_Click(object sender,RoutedEventArgs e)
     {
         if(workspace==null)return;
+        if(!BrainBoxDialog.Confirm(Window.GetWindow(this),AppText.Pick("Журнал разработки","Development log"),
+            AppText.Pick("Очистить журнал?","Clear log?"),
+            AppText.Pick("Отображаемые события будут убраны из текущего журнала. Сохранённая история и файлы проекта останутся.","Displayed events will be removed from the current log. Saved history and project files will be kept."),
+            AppText.Pick("Очистить","Clear"),AppText.Pick("Отмена","Cancel")))return;
         workspace.ClearDisplayedOperations();
         JournalList.SelectedItem=null;
         OperationDetails.Text=AppText.Pick("Список очищен только в текущем окне. Сохранённая история и файлы проекта не удалены.","List cleared in this window only. Saved history and project files are kept.");
     }
     void Refresh(bool followLatest=false)
     {
-        if(workspace==null)return;UpdateHistoryWarning();JournalList.Items.Refresh();if(followLatest&&workspace.Operations.Count>0){var latest=workspace.Operations[^1];JournalList.SelectedItem=latest;JournalList.ScrollIntoView(latest);}
+        if(workspace==null)return;UpdateHistoryWarning();SyncRows();UpdateFeed();if(Raw.IsVisible&&followLatest&&workspace.Operations.Count>0){var latest=workspace.Operations[^1];JournalList.SelectedItem=latest;JournalList.ScrollIntoView(latest);}
     }
     void JournalList_SelectionChanged(object sender,SelectionChangedEventArgs e)
     {

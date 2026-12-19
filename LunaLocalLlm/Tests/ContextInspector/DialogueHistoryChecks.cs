@@ -13,7 +13,7 @@ static class DialogueHistoryChecks
         using var http=new HttpClient(handler){BaseAddress=new Uri("http://localhost")};
         var engine=new HybridModelEngine();engine.UseDiagnosticClient(http);
         LaboratoryAgent NewAgent()=>new(engine,new LaboratoryWorkspace(workspace,Path.Combine(root,"dialogue-ops")))
-            {ArchiveRoot=archive,Modules=new(){InitialAnalysis=true}};
+            {ArchiveRoot=archive,Modules=new(){MemoryWrite=MemoryWriteMode.Automatic,InitialAnalysis=true}};
         var u1=new ChatMessage("user","Create the program");
         var a1=new ChatMessage("assistant","Program created");
         var u2=new ChatMessage("user","Where is it?");
@@ -32,8 +32,13 @@ static class DialogueHistoryChecks
         var captured=Directory.GetFiles(ContextInspector.DirectoryPath,"request.json",SearchOption.AllDirectories)
             .Select(f=>JsonDocument.Parse(File.ReadAllText(f)).RootElement.GetProperty("data").GetProperty("utf8_body").GetString()).ToHashSet();
         check(handler.Bodies.All(captured.Contains),"inspector differs from actual HTTP bodies");
+        const string comment="Сообщай, что собираешься делать, в чате во время работы.";
+        check(messages[0].GetProperty("content").GetString()!.Split(comment).Length==2,"comment instruction");
         handler.Mode=3;
-        await NewAgent().RunAsync([u3],CancellationToken.None,null,[u3],Guid.NewGuid(),u3.Id);
+        var silent=NewAgent();
+        silent.Modules.CommentActions=false;
+        await silent.RunAsync([u3],CancellationToken.None,null,[u3],Guid.NewGuid(),u3.Id);
+        check(!handler.Work.Single().GetProperty("messages")[0].GetProperty("content").GetString()!.Contains(comment),"disabled comment instruction");
         check(!handler.Work.Single().GetProperty("messages").EnumerateArray().Any(m=>m.TryGetProperty("tool_calls",out _)),"chat isolation");
         handler.Mode=4;
         await NewAgent().RunAsync([u2],CancellationToken.None,null,null,chat,Guid.NewGuid());

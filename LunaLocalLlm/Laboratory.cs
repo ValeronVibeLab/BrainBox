@@ -632,19 +632,34 @@ public sealed class LaboratoryAgent
     public void RefreshWorkspaceRoot()=>processRunner.SetRootPath(workspace.RootPath);
     public void StopProcesses()=>processRunner.StopAll();
     public UsageSummary LastUsage {get;private set;}=new(null,null,0,0);
+    internal TaskMetrics? LastMetrics {get;private set;}
+    internal event Action<TaskMetrics>? MetricsChanged;
     public LaboratoryAgent(HybridModelEngine server,LaboratoryWorkspace workspace){this.server=server;this.workspace=workspace;processRunner=new LaboratoryProcessRunner(workspace.RootPath);}
     public async Task<string> RunAsync(IReadOnlyList<ChatMessage> context,CancellationToken token,LaboratorySupplementQueue? supplements=null,IReadOnlyList<ChatMessage>? sourceHistory=null,Guid? chatId=null,Guid? messageId=null)
     {
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
         if(ExecutionOptions.MaxSeconds>0)deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(ExecutionOptions.MaxSeconds,1,86400)));
-        try{return await RunCoreAsync(context,deadline.Token,supplements,sourceHistory,chatId,messageId);}
+        Guid task=messageId??Guid.NewGuid();
+        using var monitor=new TaskMonitor(chatId??Guid.Empty,task,CurrentModelName,server.ContextSize,ContextInspector.Enabled,server.ResourceSample,
+            metrics=>{LastMetrics=metrics;MetricsChanged?.Invoke(metrics);},new{context_mode="FullHistory",memory_and_analysis=Modules,
+                generation=server.ActiveLocalProfile});
+        string status="failed";
+        try{var answer=await RunCoreAsync(context,deadline.Token,supplements,sourceHistory,chatId,task);status="completed";return answer;}
         catch(OperationCanceledException) when(deadline.IsCancellationRequested&&!token.IsCancellationRequested)
-        {LaboratoryDiagnostics.Log("agent stopped: task time limit");return "[Достигнут лимит времени задачи.]";}
+        {status="time-limit";LaboratoryDiagnostics.Log("agent stopped: task time limit");return "[Достигнут лимит времени задачи.]";}
+        catch(OperationCanceledException){status="cancelled";throw;}
+        finally{LastMetrics=monitor.Finish(status);}
     }
     async Task<string> RunCoreAsync(IReadOnlyList<ChatMessage> context,CancellationToken token,LaboratorySupplementQueue? supplements,IReadOnlyList<ChatMessage>? sourceHistory,Guid? chatId,Guid? messageId)
     {
         LastUsage=new(null,null,0,0);
-        var tools=Definitions().Concat(new[]{AgentHistoryArchive.Definition()}).Concat(ReflectivePlan.MemoryTools()).ToArray();
+        bool authorized=AgentModuleSettings.IsExplicitMemoryRequest((sourceHistory??context).LastOrDefault(m=>m.role=="user")?.content);
+        bool canWrite=Modules.CanWrite(authorized),canRead=Modules.MemoryRead;
+        var tools=Definitions().Concat(new[]{AgentHistoryArchive.Definition()})
+            .Concat(ReflectivePlan.MemoryTools().Where(d=>{
+                string? name=JsonSerializer.SerializeToElement(d).GetProperty("function").GetProperty("name").GetString();
+                return name=="memory_read"?canRead:canWrite;
+            })).ToArray();
         var schemas=LaboratoryToolArgumentValidator.CreateSchemas(tools.Concat(LegacyDefinitions()).ToArray(),true);
         var messages=new List<object>();
         var systemMessage=context.FirstOrDefault(m=>m.role=="system");
@@ -660,7 +675,7 @@ public sealed class LaboratoryAgent
         safety+="\n\n"+passport.Text;
         LaboratoryDiagnostics.Log($"agent environment passport: {passport.Diagnostic}");
         LaboratoryDiagnostics.Log($"agent access: restrict_to_workspace={workspace.RestrictToWorkspace}, full_access={FullAccessEnabled}, root={workspace.RootPath}, tools={string.Join(',',ToolNameList)}");
-        messages.Add(new {role="system",content=safety.Trim()+"\n\n"+systemMessage?.content+"\n\n"+new ReflectivePlan {Modules=new MemoryModuleOptions()}.WorkPrompt()});
+        messages.Add(new {role="system",content=safety.Trim()+"\n\n"+systemMessage?.content+"\n\n"+new ReflectivePlan {Modules=new MemoryModuleOptions()}.WorkPrompt(canRead,canWrite,Modules.MemoryWrite==MemoryWriteMode.Automatic)+(Modules.CommentActions?"\nСообщай, что собираешься делать, в чате во время работы.":"")});
         if(restored!=null)messages.AddRange(restored.Messages);
         else foreach(var m in (sourceHistory??context).Where(m=>m.role is not ("system" or "activity")))
             messages.Add(new {m.role,m.content});
@@ -678,15 +693,17 @@ public sealed class LaboratoryAgent
         foreach(var m in activeBase.Skip(1))reflection.RecordMessage(m);
         var monitor=new LaboratoryActionMonitor();
         var resultArchive=new Dictionary<Guid,LaboratoryToolResult>();
+        var resultViews=new Dictionary<Guid,string>();
         long step=0;int workIterations=0;
         Trace("agent_request",0,Guid.Empty,"laboratory_request","Accepted",parameters:JsonSerializer.Serialize(new{message_count=context.Count,tool_definitions=tools.Length}),contextMessageCount:messages.Count,toolDefinitionCount:tools.Length);
         archive.Record("initial-context",new{messages,tools});
         void SavePlan(){if(reflection.Version>0)archive.SaveMemoryDocument(reflection.Plan);}
         token.ThrowIfCancellationRequested();
-        if(Modules.InitialAnalysis)
+        if(Modules.InitialAnalysis&&canWrite)
         {
         var analysisMessages=new List<object>{new{role="system",content=reflection.AnalysisPrompt()},new{role="user",content=ReflectivePlan.Encode(new{task=activeBase.Skip(1),previous_plan=reflection.Plan,cycle=reflection.Cycle,cycle_history=reflection.CycleHistory,completion_candidate=reflection.Candidate,evidence_index=reflection.Evidence()})}};
         StatusChanged?.Invoke(this,"Первоначальный анализ и формирование плана");
+        using var analysisPhase=TaskMonitor.Phase("initial-analysis");
         var analysisClock=Stopwatch.StartNew();
         archive.Record("reflection-start",new{analysisMessages});
         ToolChatResult analysis;
@@ -715,14 +732,15 @@ public sealed class LaboratoryAgent
         SavePlan();
         archive.Record("plan-version",new{reflection.Version,plan=reflection.Plan});
         if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),"plan-00001.json"),new{phase="analysis-completed",plan=reflection.Plan,elapsedMs=analysisClock.ElapsedMilliseconds,analysis.PromptTokens,analysis.CompletionTokens});
-        messages.Add(new {role="user",content="Рабочая память:\n"+reflection.Plan});
+        if(canRead)messages.Add(new {role="user",content="Рабочая память:\n"+reflection.Plan});
         }
-        int planIndex=Modules.InitialAnalysis?messages.Count-1:-1;
+        int planIndex=Modules.InitialAnalysis&&canWrite&&canRead?messages.Count-1:-1;
         int lastReviewGroup=0;
         var taskObserver=new LaboratoryTaskObserver();
         var evidenceObserver=new AgentEvidenceObserver();
         async Task ReviewAsync(string reason,Guid turn)
         {
+            using var analysisPhase=TaskMonitor.Phase("periodic-analysis");
             var clock=Stopwatch.StartNew();
             var reviewMessages=new List<object>{
                 new{role="system",content=reflection.AnalysisPrompt()},
@@ -738,8 +756,8 @@ public sealed class LaboratoryAgent
                 LastUsage=LastUsage.Add(answer.PromptTokens,answer.CompletionTokens,clock.Elapsed.TotalSeconds);
                 if(answer.FinishReason=="length"||answer.ToolCalls.Count!=0)throw new FormatException("Incomplete review.");
                 reflection.Accept(answer.Content);
-                if(planIndex<0){messages.Add(new{role="user",content="Рабочая память:\n"+reflection.Plan});planIndex=messages.Count-1;}
-                else messages[planIndex]=new{role="user",content="Рабочая память:\n"+reflection.Plan};
+                if(canRead&&planIndex<0){messages.Add(new{role="user",content="Рабочая память:\n"+reflection.Plan});planIndex=messages.Count-1;}
+                else if(canRead)messages[planIndex]=new{role="user",content="Рабочая память:\n"+reflection.Plan};
                 SavePlan();
                 archive.Record("review-completed",new{reason,reflection.Version,plan=reflection.Plan,changes=ReflectivePlan.Changes(prior,reflection.Plan),elapsedMs=clock.ElapsedMilliseconds,answer.PromptTokens,answer.CompletionTokens});
                 if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"review-{reflection.Version:D5}.json"),new{reason,status="Accepted",reflection.Version,plan=reflection.Plan,elapsedMs=clock.ElapsedMilliseconds,answer.PromptTokens,answer.CompletionTokens});
@@ -760,14 +778,15 @@ public sealed class LaboratoryAgent
             {var addition=new {role="user",content=supplement.content};messages.Add(addition);archive.Record("dialogue-supplement",new{id=supplement.Id,content=supplement.content});}
             if(ExecutionOptions.MaxIterations>0&&workIterations>=ExecutionOptions.MaxIterations)
             {Trace("agent_completion",step,Guid.Empty,"laboratory_agent","IterationLimit");return "[Достигнут лимит рабочих итераций. Задача может быть выполнена частично.]";}
-            step++;var turnId=Guid.NewGuid();var turnContext=messages.ToArray();
+            step++;var turnId=Guid.NewGuid();object[] turnContext;
+            using(TaskMonitor.Span("context-formation"))turnContext=messages.ToArray();
             int max=await server.GetFullHistoryBudgetAsync(turnContext,tools,token);
             if(max<256){Trace("agent_completion",step,turnId,"laboratory_agent","ContextLimit");throw new LaboratoryGenerationLimitException("Контекст заполнен. Увеличьте контекст или начните новое задание.");}
             var composition=new{system_json_chars=JsonSerializer.Serialize(turnContext.Where(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString()=="system")).Length,tool_schema_json_chars=JsonSerializer.Serialize(tools).Length,tool_result_json_chars=JsonSerializer.Serialize(turnContext.Where(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString()=="tool")).Length,other_messages_json_chars=JsonSerializer.Serialize(turnContext.Where(m=>JsonSerializer.SerializeToElement(m).GetProperty("role").GetString() is not ("system" or "tool"))).Length,precision="serialized characters, not tokens"};
             Trace("context_composition",step,turnId,"laboratory_agent","Measured",parameters:JsonSerializer.Serialize(composition));
             Trace("model_request",step,turnId,"llama-server","Sent",maxTokens:max,contextMessageCount:turnContext.Length,toolDefinitionCount:tools.Length);
             archive.Record("agent-request",new{messages=turnContext,tools,max});
-            var snapshot=inspect?new ContextSnapshot(inspectionSession,requestId,turnId,step,lineage.Capture(turnContext),new{context_mode="FullHistory",context_size=server.ContextSize,max_generation_tokens=max,message_count=turnContext.Length,tool_count=tools.Length,work_iterations=workIterations,composition}):null;
+            var snapshot=inspect?new ContextSnapshot(inspectionSession,requestId,turnId,step,lineage.Capture(turnContext),new{context_mode="FullHistory",context_size=server.ContextSize,max_generation_tokens=max,message_count=turnContext.Length,tool_count=tools.Length,work_iterations=workIterations,memory_read=canRead,memory_write=Modules.MemoryWrite.ToString(),write_authorized=canWrite,composition}):null;
             StatusChanged?.Invoke(this,ThinkingStatus);
             var resourceBefore=server.ResourceSample();
             var clockWork=Stopwatch.StartNew();ToolChatResult response;
@@ -820,19 +839,24 @@ public sealed class LaboratoryAgent
             var assistantGroup=AgentHistoryArchive.ReadableAssistantMessage(response.Message);
             archive.Record("dialogue-assistant",assistantGroup);
             var group=new List<object>{assistantGroup};
-            int remaining=ToolResultDelivery.GroupCharacters,index=0;
+            int index=0;
+            var completed=new List<(ToolCall Call,Guid Id,string Target,Stopwatch Clock,DateTimeOffset Start,double ApprovalMs,string Permission,LaboratoryToolResult Result)>();
             foreach(var call in response.ToolCalls)
             {
                 token.ThrowIfCancellationRequested();
-                var id=Guid.NewGuid();var target=LaboratoryWorkspace.DescribeTarget(call.Arguments);var toolClock=Stopwatch.StartNew();
-                var error=LaboratoryToolArgumentValidator.Validate(call.Name,call.Arguments,schemas);
+                var id=Guid.NewGuid();var target=LaboratoryWorkspace.DescribeTarget(call.Arguments);var toolStart=DateTimeOffset.UtcNow;var toolClock=Stopwatch.StartNew();
+                var error=(call.Name=="memory_read"&&!canRead || call.Name=="memory_write"&&!canWrite)
+                    ?"memory operation is not authorized":LaboratoryToolArgumentValidator.Validate(call.Name,call.Arguments,schemas);
                 Trace("tool_validation",step,turnId,call.Name,error==null?"Passed":"Rejected",target,call.Arguments.GetRawText(),error??"Arguments validated.",id,index,call.Id,validationStatus:error==null?"Passed":"Rejected",isError:error!=null);
-                string permission="NotRequired";
+                string permission="NotRequired";var approvalClock=new Stopwatch();
                 async Task<bool> Approve(LaboratoryExecutionRequest request,CancellationToken ct)
                 {
                     if(FullAccessEnabled){permission="BypassedFullAccess";return true;}
                     permission="Prompted";
-                    bool allowed=ExecutionApprovalAsync!=null&&await ExecutionApprovalAsync(request,ct).ConfigureAwait(false);
+                    bool allowed;
+                    approvalClock.Start();
+                    try{allowed=ExecutionApprovalAsync!=null&&await ExecutionApprovalAsync(request,ct).ConfigureAwait(false);}
+                    finally{approvalClock.Stop();}
                     permission=allowed?"ApprovedByUser":"DeniedByUser";
                     Trace("tool_permission",step,turnId,call.Name,permission,request.DisplayCommand,correlationId:id,callIndex:index,callId:call.Id,permissionStatus:permission);
                     return allowed;
@@ -844,9 +868,16 @@ public sealed class LaboratoryAgent
                     processRunner.SetRootPath(workspace.RootPath);
                     if(call.Name is "memory_read" or "memory_write")
                     {
+                        using var memorySpan=TaskMonitor.Span("memory-operation");
                         string text=call.Name=="memory_read"?reflection.MemoryRead(call.Arguments):reflection.MemoryWrite(call.Arguments);
                         result=new LaboratoryToolResult(text,target,IsError:text.StartsWith("ERROR:",StringComparison.Ordinal));
-                        if(call.Name=="memory_write"&&!result.IsError)SavePlan();
+                        if(call.Name=="memory_write"&&!result.IsError)
+                        {
+                            using var statusJson=JsonDocument.Parse(text);
+                            bool changed=statusJson.RootElement.GetProperty("status").GetString() is "created" or "updated";
+                            result=result with{ExplicitOutcome=changed?LaboratoryToolOutcome.SuccessChanged:LaboratoryToolOutcome.SuccessUnchanged,StateChanged=changed};
+                            if(changed)SavePlan();
+                        }
                     }
                     else if(call.Name=="history_search")
                     {
@@ -858,7 +889,7 @@ public sealed class LaboratoryAgent
                         if(!Guid.TryParse(resultId.GetString(),out var rid)||!resultArchive.TryGetValue(rid,out var original))result=new LaboratoryToolResult("ERROR: неизвестный result_id в текущем задании.",target,IsError:true);
                         else
                         {
-                            string source=original.Text;
+                            string source=resultViews.GetValueOrDefault(rid,original.Text);
                             string? stream=call.Arguments.TryGetProperty("stream",out var st)?st.GetString():null;
                             if(stream is "stdout" or "stderr")
                             {
@@ -866,8 +897,8 @@ public sealed class LaboratoryAgent
                                 source=file!=null&&File.Exists(file)?File.ReadAllText(file):(stream=="stdout"?original.StandardOutput:original.StandardError)??"";
                             }
                             int offset=call.Arguments.TryGetProperty("offset_chars",out var o)&&o.TryGetInt32(out int ov)?ov:0;
-                            int size=call.Arguments.TryGetProperty("max_chars",out var m)&&m.TryGetInt32(out int mv)?mv:5000;
-                            string page=ToolResultDelivery.Page(source,rid,offset,Math.Min(size,5000));
+                            int size=call.Arguments.TryGetProperty("max_chars",out var m)&&m.TryGetInt32(out int mv)?mv:int.MaxValue;
+                            string page=ToolResultDelivery.Page(source,rid,offset,size);
                             result=new LaboratoryToolResult(page,target,IsError:page.StartsWith("ERROR:",StringComparison.Ordinal));
                         }
                     }
@@ -881,9 +912,40 @@ public sealed class LaboratoryAgent
                         _=>await workspace.ExecuteAsync(call.Name,call.Arguments,processRunner,Approve,token,FullAccessEnabled)
                     };
                 }
-                catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
+                catch(OperationCanceledException) when(token.IsCancellationRequested)
+                {
+                    toolClock.Stop();
+                    TaskMonitor.Current?.Tool(new(id,call.Name,target,toolStart,toolClock.Elapsed.TotalMilliseconds,0,"Cancelled",null,0,0,null,false,false,"cancelled",0,0,false),call.Arguments.GetRawText());
+                    throw;
+                }
                 catch(Exception e){result=new LaboratoryToolResult("ERROR: "+e.GetType().Name+": "+e.Message,target,IsError:true){ExplicitOutcome=LaboratoryToolOutcome.Failed,ErrorKind=e.GetType().Name,FailurePhase="tool_dispatch",DiagnosticDetail=e.ToString()};}
+                toolClock.Stop();
                 resultArchive[id]=result;
+                archive.Record("tool-result",new{call.Id,call.Name,arguments=call.Arguments,result});
+                completed.Add((call,id,target,toolClock,toolStart,approvalClock.Elapsed.TotalMilliseconds,permission,result));
+                index++;
+                if(result.Outcome==LaboratoryToolOutcome.Denied)break;
+            }
+            // Count the complete request prefix, including the tool schemas and
+            // call group, before sharing the remaining delivery budget.
+            using var deliverySpan=TaskMonitor.Span("delivery");
+            var placeholders=response.ToolCalls.Select(c=>(object)new{role="tool",tool_call_id=c.Id,content=""});
+            var prefix=messages.Concat(new[]{assistantGroup}).Concat(placeholders).ToArray();
+            int available=await server.GetFullHistoryBudgetAsync(prefix,tools,token,true);
+            int generationReserve=LaboratoryGenerationBudget.DeliveryGenerationReserve(available);
+            int deliveryBudget=Math.Max(0,available-generationReserve);
+            var views=completed.Select(x=>ToolModelPresentation.Format(x.Call.Name,x.Result)).ToArray();
+            var counts=new (int Count,bool Exact)[views.Length];
+            for(int i=0;i<views.Length;i++)counts[i]=await server.CountDeliveryTokensAsync(views[i],token);
+            int overhead=counts.Length*128;
+            var sizes=counts.Select(c=>c.Count).ToArray();
+            var shares=sizes.Sum(n=>(long)n)<=deliveryBudget?sizes:
+                ToolResultDelivery.Allocate(sizes,Math.Max(0,deliveryBudget-overhead));
+            int remaining=deliveryBudget;
+            index=0;
+            foreach(var item in completed)
+            {
+                var (call,id,target,toolClock,toolStart,approvalMs,permission,result)=item;
                 if(Modules.TaskObservation)
                 {
                     taskObserver.Observe(result);
@@ -896,15 +958,30 @@ public sealed class LaboratoryAgent
                     archive.Record("observed-facts",evidenceObserver.Facts.Skip(before).ToArray());
                     if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"facts-{id:N}.json"),evidenceObserver.Facts.Skip(before).ToArray());
                 }
-                archive.Record("tool-result",new{call.Id,call.Name,arguments=call.Arguments,result});
                 string modelText=ToolModelPresentation.Format(call.Name,result);
-                var delivery=ToolResultDelivery.Prepare(modelText,id,remaining);
+                resultViews[id]=modelText;
+                var deliveryClock=Stopwatch.StartNew();
+                var delivery=ToolResultDelivery.PrepareTokens(modelText,id,shares[index],counts[index].Count);
+                // Token density varies within a file. Verify the actual prefix
+                // instead of relying on the full result's average density.
+                while(delivery.Partial)
+                {
+                    var measured=await server.CountDeliveryTokensAsync(delivery.Text,token);
+                    if(measured.Count<=shares[index]+128||!delivery.Text.Contains("result_id=",StringComparison.Ordinal))break;
+                    int preview=delivery.Text.IndexOf('\n')+1;
+                    int chars=Math.Max(0,delivery.Text.Length-preview);
+                    if(chars==0)break;
+                    int reduced=(int)Math.Min(chars-1,(long)chars*Math.Max(0,shares[index])/Math.Max(1,measured.Count));
+                    delivery=ToolResultDelivery.Prepare(modelText,id,reduced);
+                }
+                int budgetBefore=remaining;
+                remaining=Math.Max(0,remaining-shares[index]);
                 string delivered=delivery.Text;
                 var failureEvidence=LaboratoryActionMonitor.FailureEvidence(result.StandardError??"",result.IsError,result.ExitCode);
                 if(failureEvidence!=null)delivered="[Process diagnostic: "+failureEvidence+"]\n"+delivered;
                 if(result.TestSummary is { Status: not TestRunStatus.Unknown and not TestRunStatus.NotApplicable } tests)
                     delivered=$"[Tests: {tests.Status}; total={tests.Total?.ToString()??"unknown"}; passed={tests.Passed?.ToString()??"unknown"}; failed={tests.Failed?.ToString()??"unknown"}]\n"+delivered;
-                remaining=Math.Max(0,remaining-Math.Min(modelText.Length,Math.Min(remaining,ToolResultDelivery.ResultCharacters)));
+
                 var warning=monitor.Observe(call.Name,call.Arguments.GetRawText(),result.Text,result.IsError||result.TestSummary?.Status==TestRunStatus.Failed);
                 if(warning!=null)Trace("repetition_observed",step,turnId,call.Name,"Observed",target,result:warning,correlationId:id);
                 // A denied call ends the task before another request. Retain its
@@ -912,7 +989,10 @@ public sealed class LaboratoryAgent
                 if(result.Outcome==LaboratoryToolOutcome.Denied)
                     archive.Record("dialogue-tool",new{id=call.Id,message=new{role="tool",tool_call_id=call.Id,content=delivered},success=false});
                 if(result.Outcome==LaboratoryToolOutcome.Denied)
-                {Trace("tool_execution_result",step,turnId,call.Name,"Denied",target,result:result.Text,correlationId:id,permissionStatus:result.PermissionDecision??permission,isError:true);Trace("agent_completion",step,turnId,call.Name,"PermissionDenied",target,result:result.Text,correlationId:id);return "[Выполнение остановлено: доступ отклонён.]";}
+                {TaskMonitor.Current?.Tool(new(id,call.Name,target,toolStart,result.ExecutionDurationMilliseconds??Math.Max(0,toolClock.Elapsed.TotalMilliseconds-approvalMs),
+                    deliveryClock.Elapsed.TotalMilliseconds,"Denied",result.StateChanged,result.Text.Length,delivered.Length,null,false,delivery.Partial,"permission_denied",budgetBefore,remaining,false)
+                    {ApprovalMs=approvalMs,DispatchMs=toolClock.Elapsed.TotalMilliseconds,ExecutionExact=result.ExecutionDurationMilliseconds.HasValue},call.Arguments.GetRawText());
+                 Trace("tool_execution_result",step,turnId,call.Name,"Denied",target,result:result.Text,correlationId:id,permissionStatus:result.PermissionDecision??permission,isError:true);Trace("agent_completion",step,turnId,call.Name,"PermissionDenied",target,result:result.Text,correlationId:id);return "[Выполнение остановлено: доступ отклонён.]";}
                 if(call.Name is not ("history_search" or "memory_read" or "memory_write"))
                 {
                     int op=reflection.RecordOperation(!result.IsError&&result.TestSummary?.Status!=TestRunStatus.Failed&&(result.ExitCode==null||result.ExitCode==0));
@@ -921,14 +1001,20 @@ public sealed class LaboratoryAgent
                 group.Add(new {role="tool",tool_call_id=call.Id,content=delivered});
                 archive.Record("dialogue-tool",new{id=call.Id,message=new{role="tool",tool_call_id=call.Id,content=delivered},
                     success=!result.IsError&&result.TestSummary?.Status!=TestRunStatus.Failed&&(result.ExitCode==null||result.ExitCode==0)});
+                deliveryClock.Stop();
+                TaskMonitor.Current?.Tool(new(id,call.Name,target,toolStart,result.ExecutionDurationMilliseconds??Math.Max(0,toolClock.Elapsed.TotalMilliseconds-approvalMs),
+                    deliveryClock.Elapsed.TotalMilliseconds,result.TestSummary?.Status==TestRunStatus.Failed?"TestsFailed":result.Status??result.Outcome.ToString(),result.StateChanged,result.Text.Length,
+                    delivered.Length,delivery.Partial?null:counts[index].Count,!delivery.Partial&&counts[index].Exact,delivery.Partial,delivery.Partial?"context_budget":null,budgetBefore,remaining,false)
+                    {ApprovalMs=approvalMs,DispatchMs=toolClock.Elapsed.TotalMilliseconds,ExecutionExact=result.ExecutionDurationMilliseconds.HasValue},call.Arguments.GetRawText());
                 workspace.RecordOperation(new LaboratoryOperation{RequestId=requestId,CorrelationId=id,Actor="BrainBox",ModelName=modelName,Tool=call.Name,Status=result.Status??(result.IsError?"Failed":"Succeeded"),Outcome=result.Outcome.ToString(),ErrorKind=result.ErrorKind,ExitCode=result.ExitCode,ResolvedPath=result.ResolvedPath,WorkingDirectory=result.WorkingDirectory,StateChanged=result.StateChanged,Target=result.Target,Parameters=call.Arguments.GetRawText(),Result=result.Text,Before=result.Before,After=result.After,IsError=result.IsError,DiagnosticStage="tool_execution_result",AgentStep=step,TurnId=turnId,ToolCallIndex=index++,ToolCallId=call.Id,ToolCallCount=response.ToolCalls.Count,DurationMilliseconds=toolClock.ElapsedMilliseconds,PermissionStatus=result.PermissionDecision??permission,ExecutionDurationMilliseconds=result.ExecutionDurationMilliseconds,FailurePhase=result.FailurePhase,ExceptionType=result.ExceptionType,ExceptionHResult=result.ExceptionHResult,DiagnosticDetail=result.DiagnosticDetail,StandardOutputReference=result.StandardOutputReference,StandardErrorReference=result.StandardErrorReference,ResultSentToModel=delivered,ResultTruncatedBeforeModel=delivery.Partial});
-                if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"delivery-{id:N}.json"),new{tool=call.Name,result_id=id,original_chars=result.Text.Length,delivered_chars=delivered.Length,partial=delivery.Partial});
+                if(inspect)ContextInspector.Save(Path.Combine(ContextInspector.DirectoryPath,inspectionSession.ToString("N"),requestId.ToString("N"),$"delivery-{id:N}.json"),new{tool=call.Name,result_id=id,original_chars=result.Text.Length,model_view_chars=modelText.Length,delivered_chars=delivered.Length,partial=delivery.Partial,original_tokens=counts[index-1].Count,exact_tokens=counts[index-1].Exact,budget_before=budgetBefore,budget_after=remaining,reason=delivery.Partial?"context_budget":null});
             }
+            deliverySpan.Dispose();
             messages.AddRange(group);
             foreach(var m in group)reflection.RecordMessage(m);
             if(response.ToolCalls.Any(c=>c.Name is not ("history_search" or "memory_read" or "memory_write")))workIterations++;
             reflection.WorkOperations=workIterations;
-            if(Modules.ReviewDue(workIterations-lastReviewGroup))
+            if(canWrite&&Modules.ReviewDue(workIterations-lastReviewGroup))
             {
                 reflection.Cycle++;
                 await ReviewAsync("interval",turnId);

@@ -7,6 +7,11 @@ namespace LunaLocalLlm;
 
 public sealed class ModelResponseMeasurement
 {
+    public int MetricsVersion {get;set;}
+    public int? PeakContextTokens {get;set;}
+    public double? PrefillSeconds {get;set;}
+    public double? DecodeSeconds {get;set;}
+    public double? TaskSeconds {get;set;}
     public Guid MessageId { get; set; }
     public string ModelKey { get; set; } = string.Empty;
     public string ModelName { get; set; } = string.Empty;
@@ -64,18 +69,21 @@ public static class ChatStatisticsFormatter
             var outputEntries = entries.Where(x => x.OutputTokens.HasValue).ToArray();
             var output = outputEntries.Sum(x => x.OutputTokens!.Value);
             if (outputEntries.Length > 0) result.AppendLine($"{AppText.Pick("Сгенерировано выходных токенов","Output tokens generated")}: {output:N0}");
-            var timed = entries.Where(x => x.GenerationSeconds is > 0 && x.OutputTokens is > 0).ToArray();
-            var duration = timed.Sum(x => x.GenerationSeconds!.Value);
+            var timed = entries.Where(x => x.MetricsVersion>=2 && x.DecodeSeconds is > 0 && x.OutputTokens is > 0).ToArray();
+            var duration = timed.Sum(x => x.DecodeSeconds!.Value);
             var timedOutput = timed.Sum(x => x.OutputTokens!.Value);
             if (duration > 0 && timedOutput > 0) result.AppendLine($"{AppText.Pick("Средняя скорость генерации","Average generation speed")}: {FormatNumber(timedOutput / duration)} {AppText.Pick("токена/с","tok/s")}");
             var ttft = entries.Where(x => x.TimeToFirstTokenSeconds is >= 0).Select(x => x.TimeToFirstTokenSeconds!.Value).ToArray();
             if (ttft.Length > 0) result.AppendLine($"{AppText.Pick("Среднее время до первого токена","Average time to first token")}: {FormatNumber(ttft.Average())} {AppText.Pick("с","s")}");
-            var allTimedDuration = entries.Where(x => x.GenerationSeconds is > 0).Sum(x => x.GenerationSeconds!.Value);
-            if (allTimedDuration > 0) result.AppendLine($"{AppText.Pick("Суммарное время генерации","Total generation time")}: {FormatDuration(TimeSpan.FromSeconds(allTimedDuration))}");
-            var contexts = entries.Where(x => x.ContextTokens.HasValue).ToArray();
+            if(entries.Any(x=>x.MetricsVersion<2))result.AppendLine(AppText.Pick("Часть записей использует прежние неполные измерения.","Some records use legacy, incomplete measurements."));
+            var prefill=entries.Where(x=>x.MetricsVersion>=2&&x.PrefillSeconds.HasValue).Sum(x=>x.PrefillSeconds!.Value);
+            if(prefill>0)result.AppendLine($"{AppText.Pick("Обработка входа","Prefill")}: {FormatDuration(TimeSpan.FromSeconds(prefill))}");
+            var allTimedDuration = entries.Where(x=>x.MetricsVersion>=2&&x.TaskSeconds is >0).Sum(x=>x.TaskSeconds!.Value);
+            if (allTimedDuration > 0) result.AppendLine($"{AppText.Pick("Полное время задач","Total task time")}: {FormatDuration(TimeSpan.FromSeconds(allTimedDuration))}");
+            var contexts = entries.Where(x => x.MetricsVersion>=2&&x.PeakContextTokens.HasValue).ToArray();
             if (contexts.Length > 0)
             {
-                var maximum = contexts.Max(x => x.ContextTokens!.Value);
+                var maximum = contexts.Max(x => x.PeakContextTokens!.Value);
                 var window = contexts.Max(x => x.ContextWindow);
                 result.AppendLine($"{AppText.Pick("Максимальное использование контекста","Peak context usage")}: {maximum:N0} / {window:N0} {AppText.Pick("токенов","tokens")}");
             }

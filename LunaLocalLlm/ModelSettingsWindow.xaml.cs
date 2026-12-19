@@ -10,11 +10,12 @@ public partial class ModelSettingsWindow : Window
 {
     readonly ModelProfile original;
     readonly bool modelLoaded;
+    readonly ThinkingSupport thinkingSupport;
     readonly ContextPlan? contextPlan;
     public ModelProfile? Result { get; private set; }
     public bool RequiresReload => Result!=null&&!Result.SameLoadSettings(original);
 
-    public ModelSettingsWindow(string modelPath,ModelProfile profile,bool modelLoaded,ContextPlan? contextPlan=null)
+    public ModelSettingsWindow(string modelPath,ModelProfile profile,bool modelLoaded,ContextPlan? contextPlan=null,ThinkingSupport thinkingSupport=ThinkingSupport.Unknown)
     {
         InitializeComponent();
         string iconPath=Path.Combine(AppContext.BaseDirectory,"Assets","BrainBoxIcon.ico");
@@ -23,11 +24,35 @@ public partial class ModelSettingsWindow : Window
             using var icon=File.OpenRead(iconPath);
             Icon=System.Windows.Media.Imaging.BitmapFrame.Create(icon,System.Windows.Media.Imaging.BitmapCreateOptions.None,System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
         }
-        WindowPlacementSettings.AttachChromeMaximizeHook(this);WindowPlacementSettings.AttachAuxiliary(this,"model-settings");Width=Math.Max(Width,900);Height=Math.Max(Height,1000);SourceInitialized+=(_,_)=>WindowPlacementSettings.FitWindowToMonitor(this,0.96,0.96);original=profile.Copy();this.modelLoaded=modelLoaded;this.contextPlan=contextPlan;ModelNameText.Text=Path.GetFileName(modelPath);ModelNameText.ToolTip=modelPath;ApplyLanguage();Fill(profile);
+        WindowPlacementSettings.AttachChromeMaximizeHook(this);WindowPlacementSettings.AttachAuxiliary(this,"model-settings");SourceInitialized+=(_,_)=>WindowPlacementSettings.FitWindowToMonitor(this,0.96,0.96);
+        MemoryPolicyPanel.Expanded+=(_,_)=>Dispatcher.InvokeAsync(()=>UiLayout.FitContent(this,SettingsScroll));
+        original=profile.Copy();
+        ThinkingModeBox.IsEnabled=thinkingSupport==ThinkingSupport.Supported;
+        ThinkingModeBox.Content=AppText.Pick("Режим рассуждения","Reasoning mode");
+        ThinkingModeHint.Text=thinkingSupport switch
+        {
+            ThinkingSupport.Supported=>AppText.Pick("Управление поддерживается шаблоном загруженной модели.","The loaded model template supports switching."),
+            ThinkingSupport.Unsupported=>AppText.Pick("Шаблон не поддерживает переключение enable_thinking. Встроенное рассуждение может оставаться включённым.","The template does not support enable_thinking. Built-in reasoning may remain active."),
+            _=>AppText.Pick("Поддержка не определена. Загрузите модель для проверки шаблона.","Support is unknown. Load the model to check its template.")
+        };
+        this.thinkingSupport=thinkingSupport;this.modelLoaded=modelLoaded;this.contextPlan=contextPlan;ModelNameText.Text=Path.GetFileName(modelPath);ModelNameText.ToolTip=modelPath;ApplyLanguage();Fill(profile);
+        string previous=contextPlan==null?"—":contextPlan.ContextSize.ToString("N0");
+        void Describe()
+        {
+            string planned=ContextModeBox.SelectedIndex==0?AppText.Pick("Авто","Auto"):ContextSizeBox.Text;
+            ModelHintText.Text=AppText.Pick("Контекст · последняя загрузка: ","Context · last load: ")+previous+
+                AppText.Pick(" · при следующей загрузке: "," · next load: ")+planned;
+        }
+        ContextModeBox.SelectionChanged+=(_,_)=>Describe();
+        ContextSizeBox.TextChanged+=(_,_)=>Describe();
+        Describe();
     }
     void ApplyLanguage()
     {
         Title=AppText.Pick("Настройки модели — BrainBox","Model settings — BrainBox");
+        AnswerTab.Header=AppText.Pick("Ответ","Response");
+        ContextTab.Header=AppText.Pick("Контекст модели","Model context");
+        LoadTab.Header=AppText.Pick("Загрузка","Loading");
         TitleHeaderText.Text=AppText.Pick("BrainBox — Настройки модели","BrainBox — Model settings");
         ModelHintText.Text=AppText.Pick("Параметры сохраняются отдельно для этого GGUF-файла.","Settings are saved separately for this GGUF file.");
         GenerationCaptionText.Text=AppText.Pick("Генерация — применяется к следующему ответу","Generation — applies to the next response");
@@ -77,13 +102,14 @@ public partial class ModelSettingsWindow : Window
     }
     void Window_SizeChanged(object sender,SizeChangedEventArgs e)
     {
-        var columns=ActualWidth<540?1:2;
+        var columns=ActualWidth<764?1:2;
         if(GenerationGrid.Columns!=columns)GenerationGrid.Columns=columns;
         if(PerformanceGrid.Columns!=columns)PerformanceGrid.Columns=columns;
     }
 
     void Fill(ModelProfile p)
     {
+        ThinkingModeBox.IsChecked=thinkingSupport==ThinkingSupport.Supported&&p.ThinkingEnabled;
         TemperatureBox.Text=Number(p.Temperature);TopPBox.Text=Number(p.TopP);TopKBox.Text=p.TopK.ToString();MinPBox.Text=Number(p.MinP);
         RepeatPenaltyBox.Text=Number(p.RepeatPenalty);FrequencyPenaltyBox.Text=Number(p.FrequencyPenalty);PresencePenaltyBox.Text=Number(p.PresencePenalty);
         SeedBox.Text=p.Seed.ToString();MaxTokensBox.Text=p.MaxTokens.ToString();StopSequencesBox.Text=string.Join(Environment.NewLine,p.StopSequences);
@@ -104,7 +130,7 @@ public partial class ModelSettingsWindow : Window
     {
         try
         {
-            var p=new ModelProfile{ProfileVersion=2,AutomaticContext=ContextModeBox.SelectedIndex==0,Temperature=Double(TemperatureBox,"Temperature"),TopP=Double(TopPBox,"Top P"),TopK=Int(TopKBox,"Top K"),MinP=Double(MinPBox,"Min P"),RepeatPenalty=Double(RepeatPenaltyBox,"Repeat Penalty"),FrequencyPenalty=Double(FrequencyPenaltyBox,"Frequency Penalty"),PresencePenalty=Double(PresencePenaltyBox,"Presence Penalty"),Seed=Int(SeedBox,"Seed"),MaxTokens=Int(MaxTokensBox,AppText.Pick("Максимум токенов","Max tokens")),StopSequences=StopSequencesBox.Text.Split(['\r','\n'],StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries).Distinct().ToList(),ContextSize=Int(ContextSizeBox,AppText.Pick("Размер контекста","Context size")),Threads=Int(ThreadsBox,AppText.Pick("Потоки CPU","CPU threads")),PromptThreads=Int(PromptThreadsBox,AppText.Pick("Потоки промпта","Prompt threads")),BatchSize=Int(BatchSizeBox,"Batch"),MicroBatchSize=Int(MicroBatchSizeBox,"Microbatch"),LoadMode=((ComboBoxItem)LoadModeBox.SelectedItem).Tag?.ToString()??"auto",ThinkingEnabled=original.ThinkingEnabled};
+            var p=new ModelProfile{ProfileVersion=2,AutomaticContext=ContextModeBox.SelectedIndex==0,Temperature=Double(TemperatureBox,"Temperature"),TopP=Double(TopPBox,"Top P"),TopK=Int(TopKBox,"Top K"),MinP=Double(MinPBox,"Min P"),RepeatPenalty=Double(RepeatPenaltyBox,"Repeat Penalty"),FrequencyPenalty=Double(FrequencyPenaltyBox,"Frequency Penalty"),PresencePenalty=Double(PresencePenaltyBox,"Presence Penalty"),Seed=Int(SeedBox,"Seed"),MaxTokens=Int(MaxTokensBox,AppText.Pick("Максимум токенов","Max tokens")),StopSequences=StopSequencesBox.Text.Split(['\r','\n'],StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries).Distinct().ToList(),ContextSize=Int(ContextSizeBox,AppText.Pick("Размер контекста","Context size")),Threads=Int(ThreadsBox,AppText.Pick("Потоки CPU","CPU threads")),PromptThreads=Int(PromptThreadsBox,AppText.Pick("Потоки промпта","Prompt threads")),BatchSize=Int(BatchSizeBox,"Batch"),MicroBatchSize=Int(MicroBatchSizeBox,"Microbatch"),LoadMode=((ComboBoxItem)LoadModeBox.SelectedItem).Tag?.ToString()??"auto",ThinkingEnabled=thinkingSupport==ThinkingSupport.Supported?ThinkingModeBox.IsChecked==true:original.ThinkingEnabled};
             p.MemoryPolicy=new(){MaximumGiB=Int(MemoryMaximumBox,MemoryMaximumLabel.Text),ReserveGiB=Int(MemoryReserveBox,MemoryReserveLabel.Text),
                 SafetyPercent=Int(MemorySafetyBox,MemorySafetyLabel.Text),AdditionalGiB=Int(MemoryAdditionalBox,MemoryAdditionalLabel.Text)};
             var error=p.Validate();if(error!=null){ErrorText.Text=error;return;}Result=p;ReloadWarningText.Visibility=modelLoaded&&!p.SameLoadSettings(original)?Visibility.Visible:Visibility.Collapsed;DialogResult=true;
